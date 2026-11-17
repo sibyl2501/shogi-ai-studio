@@ -1,0 +1,10 @@
+[project]
+name = "shogi-ai-studio"
+version = "1.0.0"
+description = "棋譜から育てるローカル将棋AI"
+requires-python = ">=3.12"
+dependencies = ["numpy>=1.26,<3", "torch>=2.6,<3", "cshogi>=1.0,<2", "PySide6-Essentials==6.8.3"]
+
+[tool.pyright]
+venvPath = "."
+venv = ".venv"

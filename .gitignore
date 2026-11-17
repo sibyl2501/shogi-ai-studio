@@ -1,0 +1,27 @@
+# Local Python environment and generated caches
+.venv/
+.runtime/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local data, game records, trained models and reports
+data/
+records/
+models/
+checkpoints/
+reports/
+棋譜・学習データ/
+
+# Generated application bundle and Qt plugins
+*.app/
+assets/qt/
+
+# Personal settings, credentials and macOS metadata
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.DS_Store
+.vscode/

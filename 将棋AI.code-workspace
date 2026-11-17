@@ -1,0 +1,24 @@
+{
+  "folders": [
+    {
+      "path": "."
+    }
+  ],
+  "settings": {
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv/bin/python",
+    "files.exclude": {
+      ".runtime": true,
+      ".venv": true,
+      "**/__pycache__": true,
+      "棋譜・学習データ": true,
+      "開発・使い方": true
+    },
+    "search.exclude": {
+      ".runtime": true,
+      ".venv": true,
+      "data": true,
+      "棋譜・学習データ": true,
+      "開発・使い方": true
+    }
+  }
+}
