@@ -1,3 +1,6 @@
+# アプリの入口です。python -m src.mainで、このモジュールのmain()が実行されます。
+# 保存フォルダ → 未学習モデル → Qtの準備 → 画面表示 → イベント待ち、の順に進みます。
+
 """開発時はプロジェクト直下で `.venv/bin/python -m src.main` を実行。"""
 import os
 import sys
@@ -16,6 +19,8 @@ def ensure_initial_model(config=None):
                      else f"00_未学習_w{width}_b{blocks}_seed{seed}.pt")
     if not path.exists():
         from src.ai.model import ShogiPolicy, save_model
+        # seedをそろえると同じ構造の初期重みを再現できます。未学習でもランダムな重みは存在します。
+        # fork_rngはこの範囲の前後で外側の乱数状態を保ち、モデル作成が他の乱数処理へ影響するのを避けます。
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             save_model(path, ShogiPolicy(width=width, blocks=blocks),
@@ -45,8 +50,11 @@ def main():
     # Finderからシェル経由で起動した場合にも前面へ表示します。
     window.raise_()
     window.activateWindow()
+    # app.exec()はクリックや再描画などを待つQtのイベントループです。
+    # ここをAI計算で長く占有すると画面が固まるため、window.pyはスレッドや別プロセスを使います。
     sys.exit(app.exec())
 
 
 if __name__ == "__main__":
     main()
+

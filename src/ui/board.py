@@ -1,3 +1,6 @@
+# 盤面の描画とクリック位置の通知を担当するQtの部品です。着手を決定するのはwindow.py側です。
+# 表示の座標（左から何列・上から何行）とcshogiのマス番号を混同しないことが読み解く要点です。
+
 import cshogi
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPolygonF
@@ -6,6 +9,7 @@ from src.game.rules import PIECE_NAMES
 
 
 class ShogiBoard(QWidget):
+    # Signalは他の部品へ知らせる通知です。ここではクリックされたマス番号を整数で送ります。
     square_clicked = Signal(int)
 
     def __init__(self):
@@ -18,14 +22,20 @@ class ShogiBoard(QWidget):
         self.setMinimumSize(450, 450)
         self.setCursor(Qt.PointingHandCursor)
 
+    # ウィンドウに合わせた盤面の左端・上端・1マスの大きさを返します。
+    # 描画とクリック判定で同じ計算を使うことで、見えているマスと押せるマスをそろえます。
     def geometry_values(self):
         side = min(self.width() - 60, self.height() - 48)
         return (self.width() - side) / 2, (self.height() - side) / 2 + 5, side / 9
 
+    # 先手から見ると左端が9筋なので8-columnとします。後手表示ならさらに180度反転します。
+    # features.pyの反転はAI入力用、こちらは人が見る画面用です。
     def display_square(self, column, row):
         square = (8 - column) * 9 + row
         return 80 - square if self.flipped else square
 
+    # Qtが必要なときに呼び出す再描画処理です。背景・選択表示・罫線・駒の順に重ねます。
+    # 駒ごとのsave()/restore()で回転や座標移動を戻し、次の駒の描画へ影響しないようにします。
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -84,9 +94,12 @@ class ShogiBoard(QWidget):
                 p.restore()
         p.end()
 
+    # ピクセル座標から//cellでマス位置へ変換し、盤内のクリックだけを通知します。
+    # 盤面の状態そのものはここでは変更しません。
     def mousePressEvent(self, event):
         left, top, cell = self.geometry_values()
         column = int((event.position().x() - left) // cell)
         row = int((event.position().y() - top) // cell)
         if 0 <= row < 9 and 0 <= column < 9:
             self.square_clicked.emit(self.display_square(column, row))
+

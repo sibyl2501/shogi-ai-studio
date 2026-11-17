@@ -1,3 +1,6 @@
+# 外部データなしで動作確認するため、短い開始手順＋ランダム合法手の棋譜を作ります。
+# この棋譜で予測を学習できても、強い棋士の指し手を学んだことにはなりません。
+
 """外部棋譜ではない、開発・操作確認用の合法手サンプルを生成します。"""
 import random
 from pathlib import Path
@@ -46,3 +49,4 @@ def create_samples(folder=None, count=12):
 if __name__ == "__main__":
     paths = create_samples()
     print(f"動作確認用の棋譜を{len(paths)}局作成しました。")
+

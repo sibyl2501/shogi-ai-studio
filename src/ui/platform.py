@@ -1,3 +1,6 @@
+# QtがmacOSの画面へ描くために必要なプラグインの配置と検索先を準備します。
+# ニューラルネットワークの計算装置MPSとは別の、ウィンドウ表示側の設定です。
+
 """Macの画面プラグインを、検出できる通常フォルダへ配置します。"""
 import os
 import shutil
@@ -16,3 +19,4 @@ def prepare_platform():
             # copy2で元のFinder属性を引き継がず、内容だけをコピーします。
             shutil.copyfile(path, target)
     os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(destination))
+

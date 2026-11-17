@@ -1,3 +1,8 @@
+# 画面と処理をつなぐ中心です。AIの数式はsrc/ai/側にあり、このファイルは操作と状態を管理します。
+# 読む順：MainWindow.__init__ → build_* → start_game/on_square/maybe_ai → run_job/read_process。
+# Qtはイベント駆動です。connect(関数)は関数を今呼ぶのではなく、通知が来たときの処理を登録します。
+# 対局中の短い推論や読込はWorker(QThread)、学習・比較・自己対局はQProcessの別Pythonで動かします。
+
 import json
 import os
 import sys
@@ -17,6 +22,7 @@ from src.game.rules import HAND_NAMES, describe_move, export_kif, outcome, decla
 from src.game.dataset import import_files, summary, read_kif
 from .board import ShogiBoard
 
+# Qt用スタイルシート（見た目の指定）です。Pythonの計算処理ではありません。
 STYLE = """
 QMainWindow, QWidget { background: #f5f6f7; color: #243347; font-family: 'Hiragino Sans'; font-size: 13px; }
 QLabel#brand { font-size: 26px; font-weight: 700; color: #20354a; }
@@ -44,6 +50,8 @@ QToolTip { color: #233347; background: white; border: 1px solid #ccd6df; }
 """
 
 
+# 別スレッドでfuncを実行し、結果または例外をSignalで画面へ返します。
+# 時間のかかる作業をイベントループから外し、完了通知を受けた側で表示を更新します。
 class Worker(QThread):
     done = Signal(object)
     error = Signal(str)
@@ -59,6 +67,8 @@ class Worker(QThread):
             self.error.emit(traceback.format_exc())
 
 
+# 保存されたhistoryから誤差の折れ線を描きます。描画自体がモデルを学習させるわけではありません。
+# 確認用データがないepochはNoneとして扱い、その位置で線を切ります。
 class LossChart(QWidget):
     def __init__(self):
         super().__init__()
@@ -115,6 +125,8 @@ def label(text, wrap=True):
     return widget
 
 
+# selfの各属性はクリックと次のクリックの間にも残る、画面全体の状態です。
+# boardは対局局面、movesは着手履歴、resultは終局情報、thinkingはAI応答待ちを表します。
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -169,6 +181,7 @@ class MainWindow(QMainWindow):
         self.refresh_data()
         self.start_game()
 
+    # 対局タブの部品を作り、盤面クリックをon_squareへ接続します。まだ着手はしません。
     def build_game(self):
         page = QWidget()
         row = QHBoxLayout(page)
@@ -224,6 +237,7 @@ class MainWindow(QMainWindow):
         row.addLayout(right, 4)
         return page
 
+    # 学習設定の入力欄を作ります。開始時に値をJSONへ保存して学習プロセスへ渡します。
     def build_training(self):
         page = QWidget()
         row = QHBoxLayout(page)
@@ -299,6 +313,7 @@ class MainWindow(QMainWindow):
         row.addLayout(right, 7)
         return page
 
+    # 棋譜の正解率と比較対局の操作欄です。いずれもモデル更新を伴わない確認です。
     def build_comparison(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -339,6 +354,7 @@ class MainWindow(QMainWindow):
         layout.addLayout(actions)
         return page
 
+    # 報酬から学ぶ自己対局の設定欄です。教師あり学習とは異なる更新処理へ接続します。
     def build_selfplay(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -397,6 +413,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.self_log, 1)
         return page
 
+    # 画面の値と既定値を合わせて設定ファイルを作り、src.ai.selfplayを別プロセスで起動します。
     def start_selfplay(self):
         from src.ai.selfplay import DEFAULT_CONFIG
         source = self.self_source.currentData()
@@ -417,6 +434,7 @@ class MainWindow(QMainWindow):
         self.run_job("src.ai.selfplay", ["--config", str(config_path), "--from-model", source,
                      "--opponent", self.self_opponent.currentData()], "selfplay")
 
+    # workerを集合で保持し、実行中にPython側の参照がなくならないようにします。完了時に集合から外します。
     def async_work(self, func, done, error=None):
         worker = Worker(func)
         self.workers.add(worker)
@@ -429,6 +447,7 @@ class MainWindow(QMainWindow):
         (REPORTS / "last_error.log").write_text(text, encoding="utf-8")
         QMessageBox.warning(self, "処理を完了できませんでした", text.strip().splitlines()[-1])
 
+    # 保存モデル一覧を各選択欄へ反映します。更新中は通知を一時停止し、可能なら元の選択を復元します。
     def refresh_models(self):
         from src.main import ensure_initial_model
         ensure_initial_model()
@@ -466,6 +485,7 @@ class MainWindow(QMainWindow):
         self.update_model_info()
         self.update_structure_info()
 
+    # 重みの要素数をパラメータ数として数えます。パス・更新時刻・サイズを鍵に、同じファイルの再読込を減らします。
     def describe_model(self, path):
         import torch
         path = Path(path)
@@ -478,6 +498,7 @@ class MainWindow(QMainWindow):
             self.model_info_cache[key] = f"幅{config['width']} / {config['blocks']}ブロック / {count:,}パラメータ"
         return self.model_info_cache[key]
 
+    # 新規学習は設定JSONの構造、再開・追加学習・自己対局は保存モデルの構造を使うことを表示します。
     def update_structure_info(self, *_):
         try:
             config = json.loads((ROOT / "configs/training.json").read_text(encoding="utf-8"))
@@ -513,6 +534,7 @@ class MainWindow(QMainWindow):
         parts = [f"{name} {splits.get(key, {}).get('games', 0)}局" for key, name in (("train", "学習"), ("validation", "確認"), ("test", "テスト"))]
         self.data_summary.setText(f"登録済み　{data['games']}局 / {data['positions']:,}局面\n" + "　・　".join(parts))
 
+    # 対局の状態を初期化します。game_tokenを進め、前の対局のAI応答を無効にします。
     def start_game(self):
         if self.moves and not self.result and not self.replay_only:
             if QMessageBox.question(self, "新しい対局", "現在の対局を終えて、新しい対局を始めますか？") != QMessageBox.Yes:
@@ -532,6 +554,7 @@ class MainWindow(QMainWindow):
         self.update_game()
         self.maybe_ai()
 
+    # 内部の対局状態を盤面・手番表示へ反映します。見直し中の表示局面と進行中の局面を区別します。
     def update_game(self):
         board = self.board
         if self.review_index != len(self.moves):
@@ -573,6 +596,7 @@ class MainWindow(QMainWindow):
         self.turn_label.setText(status)
         self.declare_button.setEnabled(not self.result and not self.replay_only and self.review_index == len(self.moves) and self.board.turn == self.human_color and declaring_win(self.board))
 
+    # 持ち駒の枚数を表示し、人間側で操作可能なときだけ選択ボタンを有効にします。
     def update_hands(self, layout, color, interactive):
         while layout.count():
             item = layout.takeAt(0)
@@ -595,6 +619,7 @@ class MainWindow(QMainWindow):
         self.selected_hand = None if self.selected_hand == hand else hand
         self.update_game()
 
+    # 選択済みの駒・持ち駒と、クリック先が一致する合法手を探します。成りの選択もここで尋ねます。
     def on_square(self, square):
         if self.result or self.thinking or self.replay_only or self.review_index != len(self.moves) or self.board.turn != self.human_color:
             return
@@ -621,6 +646,7 @@ class MainWindow(QMainWindow):
         self.selected_hand = None
         self.update_game()
 
+    # 合法性を再確認し、着手履歴を追加してboard.pushで盤面を1手進め、終局判定と表示更新を行います。
     def play_move(self, move):
         if not self.board.is_legal(move):
             raise ValueError("不正な着手は実行できません。")
@@ -637,6 +663,7 @@ class MainWindow(QMainWindow):
         if self.result:
             self.autosave_game()
 
+    # AIの手番なら推論を別スレッドへ渡します。SFENを渡して新しい盤面を作り、画面のboardを共有して書き換えません。
     def maybe_ai(self):
         if self.result or self.replay_only or self.board.turn == self.human_color:
             return
@@ -656,6 +683,7 @@ class MainWindow(QMainWindow):
             return Player(model_path).choose(cshogi.Board(sfen), np.random.default_rng(), temperature=.15)
 
         def done(move):
+            # 推論開始後に新しい対局へ切り替わっていたら、古い結果を今の盤面へ指さないよう捨てます。
             if token != self.game_token:
                 return
             self.thinking = False
@@ -706,6 +734,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 self.show_error(traceback.format_exc())
 
+    # 棋譜を読み、対局操作ではなく閲覧用の状態へ移ります。
     def open_record(self):
         path, _ = QFileDialog.getOpenFileName(self, "棋譜を開く", str(RECORDS), "KIF棋譜 (*.kif *.kifu)")
         if not path:
@@ -739,6 +768,7 @@ class MainWindow(QMainWindow):
             self.selected = self.selected_hand = None
             self.update_game()
 
+    # 手数位置を変えて表示を更新します。見直し位置はreview_index、実際の履歴はmovesです。
     def set_review(self, index):
         index = min(max(0, index), len(self.moves))
         self.move_list.setCurrentRow(index)
@@ -757,6 +787,7 @@ class MainWindow(QMainWindow):
     def import_demo(self):
         self.import_records(sorted((RECORDS / "samples").glob("*.kif")))
 
+    # 棋譜取込を非同期で実行し、完了した結果を画面のデータ件数へ反映します。
     def import_records(self, paths):
         if not paths:
             return
@@ -781,6 +812,7 @@ class MainWindow(QMainWindow):
         for widget in (self.import_button, self.import_folder_button, self.demo_button, self.train_button, self.test_button, self.match_button, self.self_button):
             widget.setEnabled(not busy)
 
+    # 学習条件を保存します。resumeとfrom-modelを分け、同じ中断状態の再開と新データでの追加学習を区別します。
     def start_training(self):
         self.update_structure_info()
         config = json.loads((ROOT / "configs/training.json").read_text())
@@ -819,6 +851,7 @@ class MainWindow(QMainWindow):
         self.comparison_status.setText("比較対局を準備しています…")
         self.run_job("src.ai.evaluate", ["--mode", "match", "--model-a", a, "--model-b", b, "--games", str(self.games.value())], "match")
 
+    # 同時に複数の学習等が走らないよう確認し、python -m モジュール名で別プロセスを起動します。
     def run_job(self, module, arguments, kind):
         if self.process and self.process.state() != QProcess.NotRunning:
             return
@@ -826,6 +859,8 @@ class MainWindow(QMainWindow):
         self.job_error = False
         self.stop_file = REPORTS / f".stop_{datetime.now():%Y%m%d_%H%M%S_%f}"
         arguments += ["--stop-file", str(self.stop_file)]
+        # UTF-8の日本語は複数バイトです。文字の途中で到着が分かれる可能性があるため、
+        # 文字列ではなくバイトで保持し、改行がそろってからdecodeします。
         self.stdout_buffer = b""
         self.stderr_text = ""
         self.process = QProcess(self)
@@ -847,6 +882,7 @@ class MainWindow(QMainWindow):
     def read_stderr(self):
         self.stderr_text += bytes(self.process.readAllStandardError()).decode("utf-8", errors="replace")
 
+    # 標準出力は1イベントずつ届くとは限りません。バイト列をため、改行までそろったJSONだけ読みます。
     def read_process(self):
         self.stdout_buffer += bytes(self.process.readAllStandardOutput())
         while b"\n" in self.stdout_buffer:
@@ -856,6 +892,7 @@ class MainWindow(QMainWindow):
             except (ValueError, KeyError) as exc:
                 self.log.appendPlainText(f"出力の読み込み：{exc}")
 
+    # emit()のevent名によって、進捗バー・誤差グラフ・結果表示を更新します。
     def handle_event(self, event):
         name = event["event"]
         if name.startswith("selfplay_"):
@@ -912,6 +949,7 @@ class MainWindow(QMainWindow):
             return self.self_status
         return self.train_status if self.job_kind == "train" else self.comparison_status
 
+    # 自己対局の世代・対局・更新状況を表示し、完了後に保存モデルを選択欄へ反映します。
     def handle_selfplay_event(self, event):
         name = event["event"]
         if name == "selfplay_started":
@@ -952,6 +990,7 @@ class MainWindow(QMainWindow):
         if self.process.state() == QProcess.NotRunning:
             self.set_busy(False)
 
+    # 停止用ファイルを作ります。子プロセスが処理の区切りで検出し、保存して終了する協調的な停止です。
     def stop_job(self):
         if self.stop_file:
             self.stop_file.touch()
@@ -961,6 +1000,7 @@ class MainWindow(QMainWindow):
             target = self.job_status()
             target.setText("現在の処理の区切りで停止します…")
 
+    # 最後の出力を回収し、エラーを記録して操作欄を戻します。プロセス終了と学習成功は同じ意味ではありません。
     def job_finished(self, exit_code, exit_status):
         self.read_process()
         self.read_stderr()
@@ -980,6 +1020,7 @@ class MainWindow(QMainWindow):
         if self.close_requested:
             self.close()
 
+    # 計算中なら終了要求を保留し、保存・スレッドの完了を待ってから閉じます。
     def closeEvent(self, event):
         running = self.process and self.process.state() != QProcess.NotRunning
         if running:
@@ -996,3 +1037,4 @@ class MainWindow(QMainWindow):
         if self.moves and not self.result and not self.replay_only:
             self.autosave_game()
         event.accept()
+

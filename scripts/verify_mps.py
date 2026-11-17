@@ -1,3 +1,6 @@
+# CPUを基準にGPUの出力差を調べ、GPU上で逆伝播まで実行します。
+# これは計算経路の確認であり、棋力やGPUの速度を測るベンチマークではありません。
+
 """GPU/MPSで実際のモデルの順伝播・逆伝播を確認します。"""
 import json
 import cshogi
@@ -20,6 +23,7 @@ def main():
     scores = model(x.to("mps"))
     maximum = float((scores.detach().cpu() - reference).abs().max())
     _, labels = legal_moves_and_labels(board)
+    # ここでは合法手リスト内の0番目を仮の正解にし、GPUで損失と勾配を計算できるかだけを試します。
     loss = torch.nn.functional.cross_entropy(scores[:, labels], torch.tensor([0], device="mps"))
     loss.backward()
     torch.mps.synchronize()
@@ -31,3 +35,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

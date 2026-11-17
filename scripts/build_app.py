@@ -1,3 +1,6 @@
+# macOSの.appというフォルダ構造・アイコン・起動用プログラムを作る開発用スクリプトです。
+# モデルを学習する処理ではなく、編集したPythonソースを起動しやすくする包装部分です。
+
 """現在のMac用の起動用.appを作ります。編集後もソースを直接読みます。"""
 import os
 import plistlib
@@ -73,6 +76,8 @@ fi
 exec "$runtime_candidates[1]" -m src.main >> "$PROJECT_DIR/reports/app.log" 2>&1
 ''', encoding="utf-8")
     executable.chmod(0o755)
+    # 上で作成したシェルの起動ファイルを、launcher.cからコンパイルしたネイティブ実行ファイルで置き換えます。
+    # 最終的に.appで動く入口を確認するときは、上のシェル文字列だけでなくlauncher.cを読んでください。
     subprocess.run(["/usr/bin/cc", "-Os", str(ROOT / "scripts/launcher.c"), "-o", str(executable)], check=True)
     for name in ("com.apple.FinderInfo", "com.apple.ResourceFork"):
         subprocess.run(["/usr/bin/xattr", "-dr", name, str(bundle)], capture_output=True)
@@ -105,3 +110,4 @@ exec "$PROJECT_DIR/.venv/bin/python" -m src.main
 
 if __name__ == "__main__":
     main()
+
