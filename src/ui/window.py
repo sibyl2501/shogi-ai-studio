@@ -21,6 +21,8 @@ from src.paths import ROOT, DB, MODELS, CHECKPOINTS, REPORTS, RECORDS, atomic_js
 from src.game.rules import HAND_NAMES, describe_move, export_kif, outcome, declaring_win
 from src.game.dataset import import_files, summary, read_kif
 from .board import ShogiBoard
+from .model_list import model_choices
+from .piece import HandPieceButton
 
 # Qt用スタイルシート（見た目の指定）です。Pythonの計算処理ではありません。
 STYLE = """
@@ -47,6 +49,26 @@ QListWidget::item:selected { background: #dceaf1; color: #234459; }
 QProgressBar { border: 0; border-radius: 5px; background: #e5ebef; min-height: 16px; text-align: center; }
 QProgressBar::chunk { background: #76a4b6; border-radius: 5px; }
 QToolTip { color: #233347; background: white; border: 1px solid #ccd6df; }
+
+QWidget#gamePage { background: #222621; border-radius: 12px; }
+QWidget#gamePage QLabel { background: transparent; color: #e9e0cd; }
+QWidget#gamePage QLabel#subtitle { color: #c3bba8; }
+QWidget#gamePage QLabel#status { color: #f0e6c9; background: #30382e; }
+QWidget#gamePage QLabel#handLabel { color: #d8c8a7; font-weight: 600; }
+QWidget#gamePage QWidget#shogiBoard { background: transparent; }
+QWidget#gamePage QGroupBox { background: #2b3029; color: #e6d0a4; border-color: #454d42; }
+QWidget#gamePage QPushButton, QWidget#gamePage QComboBox {
+    background: #383e34; color: #f0e6d2; border-color: #555e50;
+}
+QWidget#gamePage QPushButton:hover { background: #444d40; border-color: #9caa92; }
+QWidget#gamePage QPushButton:disabled { background: #30352d; color: #a39d8d; border-color: #454d42; }
+QWidget#gamePage QPushButton#primary { background: #d3b579; color: #262a21; border-color: #e2ca96; }
+QWidget#gamePage QPushButton#primary:hover { background: #e1c58c; }
+QWidget#gamePage QComboBox QAbstractItemView, QWidget#gamePage QListWidget {
+    background: #242923; color: #eee3ca; border-color: #454d42;
+    selection-background-color: #495848; selection-color: #fff2d6;
+}
+QWidget#gamePage QListWidget::item:selected { background: #495848; color: #fff2d6; }
 """
 
 
@@ -184,16 +206,17 @@ class MainWindow(QMainWindow):
     # 対局タブの部品を作り、盤面クリックをon_squareへ接続します。まだ着手はしません。
     def build_game(self):
         page = QWidget()
+        page.setObjectName("gamePage")
         row = QHBoxLayout(page)
-        row.setContentsMargins(0, 12, 0, 0)
+        row.setContentsMargins(14, 12, 14, 12)
+        row.setSpacing(16)
         left = QVBoxLayout()
-        self.opponent_hands = QHBoxLayout()
-        left.addLayout(self.opponent_hands)
+        self.opponent_hands = self.build_hands(left, interactive=False)
         self.board_widget = ShogiBoard()
+        self.board_widget.setObjectName("shogiBoard")
         self.board_widget.square_clicked.connect(self.on_square)
         left.addWidget(self.board_widget, 1)
-        self.my_hands = QHBoxLayout()
-        left.addLayout(self.my_hands)
+        self.my_hands = self.build_hands(left, interactive=True)
         self.turn_label = label("")
         self.turn_label.setObjectName("status")
         left.addWidget(self.turn_label)
@@ -236,6 +259,25 @@ class MainWindow(QMainWindow):
         right.addWidget(group, 1)
         row.addLayout(right, 4)
         return page
+
+    def build_hands(self, container, interactive):
+        # 持ち駒が0枚でも7種類の枠を確保します。桁数で幅が変わらないよう枠の寸法も固定します。
+        layout = QHBoxLayout()
+        layout.setSpacing(4)
+        hand_label = label(("あなた" if interactive else "相手") + "の持ち駒", False)
+        hand_label.setObjectName("handLabel")
+        layout.addWidget(hand_label)
+        buttons = []
+        for hand, name in enumerate(HAND_NAMES):
+            piece_button = HandPieceButton(name)
+            if interactive:
+                piece_button.setCheckable(True)
+                piece_button.clicked.connect(lambda checked=False, h=hand: self.select_hand(h))
+            layout.addWidget(piece_button)
+            buttons.append(piece_button)
+        layout.addStretch()
+        container.addLayout(layout)
+        return buttons
 
     # 学習設定の入力欄を作ります。開始時に値をJSONへ保存して学習プロセスへ渡します。
     def build_training(self):
@@ -450,8 +492,8 @@ class MainWindow(QMainWindow):
     # 保存モデル一覧を各選択欄へ反映します。更新中は通知を一時停止し、可能なら元の選択を復元します。
     def refresh_models(self):
         from src.main import ensure_initial_model
-        ensure_initial_model()
-        paths = sorted(MODELS.glob("*.pt"), key=lambda path: path.name)
+        initial_path = str(ensure_initial_model())
+        choices, replacements = model_choices(MODELS)
         combos = (self.game_model, self.train_source, self.compare_a, self.compare_b,
                   self.self_source, self.self_opponent)
         previous = [combo.currentData() for combo in combos]
@@ -463,24 +505,20 @@ class MainWindow(QMainWindow):
         self.compare_b.addItem("合法手ランダム（学習なし）", "random")
         self.self_opponent.addItem("同じモデル同士（世代ごとに更新）", "self")
         self.self_opponent.addItem("合法手ランダム", "random")
-        for path in paths:
-            name = path.stem
-            if name.startswith("00_"):
-                name = "未学習モデル（" + name.removeprefix("00_未学習_") + "）"
-            elif name.startswith("01_"):
-                name = "デモ棋譜で学習済み（動作確認用）"
-            elif name.startswith("selfplay_"):
-                name = "自己対局学習・" + name.removeprefix("selfplay_")
+        for path, name in choices:
             for combo in combos:
-                combo.addItem(name, str(path))
-        for index, combo in enumerate(combos):
-            selected = combo.findData(previous[index])
+                # 表示名と実際に読み込むファイルを分け、元の名前はツールチップで確認できます。
+                combo.addItem(name, path)
+                combo.setItemData(combo.count() - 1, Path(path).name, Qt.ToolTipRole)
+        for combo, old_path in zip(combos, previous):
+            selected = combo.findData(replacements.get(old_path, old_path))
             if selected >= 0:
                 combo.setCurrentIndex(selected)
-            elif combo is self.game_model and combo.count() > 1:
-                combo.setCurrentIndex(1)
-            elif combo is self.self_source and paths:
-                combo.setCurrentIndex(combo.findData(str(max(paths, key=lambda p: p.stat().st_mtime))))
+            elif combo is self.game_model:
+                combo.setCurrentIndex(combo.findData(initial_path))
+            elif combo is self.self_source and choices:
+                latest_path, _ = max(choices, key=lambda choice: Path(choice[0]).stat().st_mtime_ns)
+                combo.setCurrentIndex(combo.findData(latest_path))
             combo.blockSignals(False)
         self.update_model_info()
         self.update_structure_info()
@@ -596,23 +634,15 @@ class MainWindow(QMainWindow):
         self.turn_label.setText(status)
         self.declare_button.setEnabled(not self.result and not self.replay_only and self.review_index == len(self.moves) and self.board.turn == self.human_color and declaring_win(self.board))
 
-    # 持ち駒の枚数を表示し、人間側で操作可能なときだけ選択ボタンを有効にします。
-    def update_hands(self, layout, color, interactive):
-        while layout.count():
-            item = layout.takeAt(0)
-            if item.widget():
-                item.widget().deleteLater()
-        layout.addWidget(label(("あなた" if interactive else "相手") + "の持ち駒", False))
+    def update_hands(self, buttons, color, interactive):
+        # 棋譜を見直しているときは表示中の枚数を使います。選べるのは対局中の自分の手番だけです。
+        can_select = (interactive and not self.result and not self.thinking and not self.replay_only
+                      and self.review_index == len(self.moves) and self.board.turn == self.human_color)
         for hand, count in enumerate(self.display_board.pieces_in_hand[color]):
-            if not count:
-                continue
-            piece_button = QPushButton(f"{HAND_NAMES[hand]} {count}")
-            piece_button.setCheckable(True)
-            piece_button.setChecked(interactive and hand == self.selected_hand)
-            piece_button.setEnabled(interactive and not self.result and not self.thinking and not self.replay_only and self.review_index == len(self.moves) and self.board.turn == self.human_color)
-            piece_button.clicked.connect(lambda checked=False, h=hand: self.select_hand(h))
-            layout.addWidget(piece_button)
-        layout.addStretch()
+            piece_button = buttons[hand]
+            piece_button.set_count(count)
+            piece_button.setChecked(can_select and count > 0 and hand == self.selected_hand)
+            piece_button.setEnabled(can_select and count > 0)
 
     def select_hand(self, hand):
         self.selected = None
@@ -907,6 +937,7 @@ class MainWindow(QMainWindow):
             self.train_status.setText(f"学習 {event['epoch']} / {event['epochs']}回　{event['done']:,} / {event['total']:,}局面")
             self.train_metrics.setText(f"学習用の誤差 {event['loss']:.4f}　／　経過 {event['elapsed_seconds']:.0f}秒")
         elif name == "epoch":
+            # 途中経過はグラフとログに記録し、選択欄は学習プロセスが終了してから更新します。
             self.chart.history.append(event)
             self.chart.update()
             val = event.get("validation")
@@ -914,7 +945,6 @@ class MainWindow(QMainWindow):
             if val:
                 text += f" / 確認誤差 {val['loss']:.4f} / 正解率 {val['top1']:.1%} / 上位3手 {val['top3']:.1%}"
             self.log.appendPlainText(text)
-            self.refresh_models()
         elif name == "finished":
             self.train_status.setText("停止しました。途中の状態を保存済みです。" if event["stopped"] else "学習が完了しました。対局で試せます。")
             self.log.appendPlainText(f"保存先：{event['checkpoint']}\n経過 {event['elapsed_seconds']:.1f}秒")
@@ -965,7 +995,6 @@ class MainWindow(QMainWindow):
         elif name == "selfplay_generation":
             self.self_log.appendPlainText(f"第{event['generation']}世代：先手{event['black_wins']}勝・後手{event['white_wins']}勝・{event['draws']}分 / 学習{event['positions']:,}局面")
             self.self_log.appendPlainText(f"保存：{event['model']}" if event["updated"] else "報酬のある局面がないため、この世代は更新しませんでした。")
-            self.refresh_models()
         elif name == "selfplay_finished":
             report = event["report"]
             count = sum(g["updated"] for g in report["generations"])
@@ -973,9 +1002,12 @@ class MainWindow(QMainWindow):
             self.self_status.setText(f"{text} {count}世代のモデルを保存 / 完了対局 {len(report['games'])}局")
             self.self_log.appendPlainText(f"記録：{event['path']}\n経過 {report['elapsed_seconds']:.1f}秒")
             if report["latest_model"]:
+                self.refresh_models()
                 for combo in (self.game_model, self.compare_a, self.self_source):
                     combo.setCurrentIndex(combo.findData(report["latest_model"]))
-                self.compare_b.setCurrentIndex(self.compare_b.findData(report["from_model"]))
+                previous = self.compare_b.findData(report["from_model"])
+                if previous >= 0:
+                    self.compare_b.setCurrentIndex(previous)
             if not report["stopped"]:
                 self.self_progress.setValue(1000)
             return

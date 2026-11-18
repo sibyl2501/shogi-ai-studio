@@ -53,7 +53,8 @@ def encode_board(board):
 
 # 手を0〜13688の整数に符号化します（169×81=13689候補）。
 # 移動元81マス×成りの有無2通り=162層、持ち駒を打つ7種類=7層です。
-# label=plane×81+移動先。例えばplane=2・移動先=5なら167です。
+# label=plane×81+移動先。例えば先手の7六歩（7g7f）は、移動元60・移動先59なので4919です。
+# 棋譜ではこの番号を正解として保存し、対局ではCNNの出力からこの番号の点数を読みます。
 # 全候補が合法なわけではありません。二歩などはcshogiの合法手リストで除きます。
 def move_label(move, turn):
     to_square = canonical_square(cshogi.move_to(move), turn)

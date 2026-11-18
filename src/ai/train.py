@@ -32,7 +32,7 @@ def emit(event, **values):
 
 
 class PositionStore:
-    """メモリには対局IDだけを保持し、盤面はバッチごとに読みます。"""
+    """メモリには局面IDだけを保持し、盤面はバッチごとに読みます。"""
     def __init__(self, db, split):
         self.conn = sqlite3.connect(db)
         self.ids = [row[0] for row in self.conn.execute(

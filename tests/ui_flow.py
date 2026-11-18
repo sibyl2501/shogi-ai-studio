@@ -4,6 +4,7 @@ import json
 import time
 import faulthandler
 from pathlib import Path
+import cshogi
 from PySide6.QtCore import Qt, QPoint, QProcess
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -43,8 +44,25 @@ def main():
     QTest.qWait(100)
     outputs = Path(os.environ["SHOGI_AI_QA_OUTPUT"])
     outputs.mkdir(parents=True, exist_ok=True)
-    # 実際の盤面上をクリックして歩を動かし、AIの応手まで待ちます。
     board = window.board_widget
+    # 両者の持ち駒が0種類から7種類になっても、描画領域とマスの座標は同じです。
+    original_size = window.size()
+    window.resize(window.minimumSize())
+    QTest.qWait(10)
+    original_geometry = (board.geometry(), board.geometry_values())
+    window.board = cshogi.Board("4k4/9/9/9/9/9/9/9/4K4 b 10P2L2N2S2G2B2R8p2l2n2s2g2b2r 1")
+    window.update_game()
+    QTest.qWait(10)
+    assert original_geometry == (board.geometry(), board.geometry_values())
+    assert window.my_hands[0].text() == "歩 10"
+    assert not window.opponent_hands[0].isEnabled()
+    window.my_hands[0].click()
+    assert window.my_hands[0].isChecked() and board.destinations
+    window.start_game()
+    assert not window.my_hands[0].isEnabled()
+    window.resize(original_size)
+    QTest.qWait(10)
+    # 実際の盤面上をクリックして歩を動かし、AIの応手まで待ちます。
     left, top, cell = board.geometry_values()
     for column, row in ((2, 6), (2, 5)):
         QTest.mouseClick(board, Qt.LeftButton, Qt.NoModifier, QPoint(int(left + (column + .5) * cell), int(top + (row + .5) * cell)))
@@ -65,6 +83,10 @@ def main():
     QTest.qWait(100)
     window.grab().save(str(outputs / "学習画面.png"))
     trained = sorted(MODELS.glob("*_e0003.pt"))[-1]
+    earlier = sorted(MODELS.glob("*_e0001.pt"))[-1]
+    for combo in (window.game_model, window.compare_a, window.train_source):
+        assert combo.findData(str(earlier)) == -1
+        assert combo.itemText(combo.findData(str(trained))).startswith("棋譜学習・3回｜")
     window.compare_a.setCurrentIndex(window.compare_a.findData(str(trained)))
     window.tabs.setCurrentIndex(2)
     window.start_test()

@@ -3,9 +3,10 @@
 
 import cshogi
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPolygonF
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QFont
 from PySide6.QtWidgets import QWidget
 from src.game.rules import PIECE_NAMES
+from .piece import draw_piece
 
 
 class ShogiBoard(QWidget):
@@ -34,30 +35,59 @@ class ShogiBoard(QWidget):
         square = (8 - column) * 9 + row
         return 80 - square if self.flipped else square
 
-    # Qtが必要なときに呼び出す再描画処理です。背景・選択表示・罫線・駒の順に重ねます。
-    # 駒ごとのsave()/restore()で回転や座標移動を戻し、次の駒の描画へ影響しないようにします。
+    def paint_wood(self, painter, rect):
+        # 木目は同じ曲線を毎回描きます。着手で再描画しても、背景の模様は動きません。
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#141612"))
+        painter.drawRoundedRect(rect.adjusted(-8, -7, 8, 11), 5, 5)
+        painter.setBrush(QColor("#705038"))
+        painter.drawRoundedRect(rect.adjusted(-5, -5, 5, 5), 3, 3)
+        wood = QLinearGradient(rect.topLeft(), rect.bottomRight())
+        wood.setColorAt(0, QColor("#e3bb7e"))
+        wood.setColorAt(.55, QColor("#d6a46a"))
+        wood.setColorAt(1, QColor("#c58c54"))
+        painter.fillRect(rect, wood)
+
+        painter.save()
+        painter.setClipRect(rect)
+        painter.setBrush(Qt.NoBrush)
+        painter.setPen(QPen(QColor(93, 52, 24, 27), .65))
+        grain = QPainterPath()
+        for index in range(48):
+            y = rect.top() + (index + .5) * rect.height() / 48
+            wave = (index % 5 - 2) * 1.6
+            grain.moveTo(rect.left(), y)
+            grain.cubicTo(rect.left() + .27 * rect.width(), y + wave,
+                          rect.left() + .66 * rect.width(), y - wave, rect.right(), y + wave)
+        painter.drawPath(grain)
+        painter.restore()
+
+    # Qtが必要なときに呼び出す再描画処理です。木盤・選択表示・罫線・駒の順に重ねます。
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         left, top, cell = self.geometry_values()
         side = cell * 9
-        p.fillRect(QRectF(left - 7, top - 7, side + 14, side + 14), QColor("#e8d4b0"))
-        p.fillRect(QRectF(left, top, side, side), QColor("#f5e5c6"))
+        self.paint_wood(p, QRectF(left, top, side, side))
         for column in range(9):
             for row in range(9):
                 sq = self.display_square(column, row)
                 rect = QRectF(left + column * cell, top + row * cell, cell, cell)
                 if self.last_move and sq in self.last_move:
-                    p.fillRect(rect, QColor("#e6cf96"))
+                    p.fillRect(rect, QColor(252, 214, 123, 175))
                 if sq == self.selected:
-                    p.fillRect(rect, QColor("#adc6d5"))
+                    p.fillRect(rect, QColor(76, 123, 102, 175))
                 elif sq in self.destinations:
-                    p.fillRect(rect, QColor("#d7ddbf"))
-        p.setPen(QPen(QColor("#79684a"), 0.8))
+                    p.fillRect(rect, QColor(88, 126, 100, 85))
+        p.setPen(QPen(QColor("#7a5233"), .85))
         for i in range(10):
             p.drawLine(QPointF(left + i * cell, top), QPointF(left + i * cell, top + side))
             p.drawLine(QPointF(left, top + i * cell), QPointF(left + side, top + i * cell))
-        p.setPen(QColor("#8c806e"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#6b462b"))
+        for column, row in ((3, 3), (3, 6), (6, 3), (6, 6)):
+            p.drawEllipse(QPointF(left + column * cell, top + row * cell), 2.2, 2.2)
+        p.setPen(QColor("#d9c6a6"))
         p.setFont(QFont("Hiragino Sans", 10))
         for i in range(9):
             digit = (i + 1) if self.flipped else (9 - i)
@@ -68,30 +98,16 @@ class ShogiBoard(QWidget):
             for row in range(9):
                 square = self.display_square(column, row)
                 piece = self.board.pieces[square]
+                center = QPointF(left + (column + .5) * cell, top + (row + .5) * cell)
                 if not piece:
                     if square in self.destinations:
                         p.setPen(Qt.NoPen)
-                        p.setBrush(QColor("#809a73"))
-                        p.drawEllipse(QPointF(left + (column + .5) * cell, top + (row + .5) * cell), cell * .065, cell * .065)
+                        p.setBrush(QColor("#496951"))
+                        p.drawEllipse(center, cell * .08, cell * .08)
                     continue
                 color = 1 if piece & 16 else 0
                 kind = piece & 15
-                p.save()
-                p.translate(left + (column + .5) * cell, top + (row + .5) * cell)
-                if color != int(self.flipped):
-                    p.rotate(180)
-                polygon = QPolygonF([QPointF(0, -.42 * cell), QPointF(.28 * cell, -.27 * cell),
-                                     QPointF(.36 * cell, .39 * cell), QPointF(-.36 * cell, .39 * cell), QPointF(-.28 * cell, -.27 * cell)])
-                p.setBrush(QColor("#fff4dc"))
-                p.setPen(QPen(QColor("#bda57e"), .8))
-                p.drawPolygon(polygon)
-                p.setPen(QColor("#a54837") if kind >= 9 else QColor("#303027"))
-                font = QFont("Hiragino Mincho ProN")
-                font.setPixelSize(int(cell * .45))
-                font.setBold(True)
-                p.setFont(font)
-                p.drawText(QRectF(-cell * .35, -cell * .27, cell * .7, cell * .65), Qt.AlignCenter, PIECE_NAMES[kind])
-                p.restore()
+                draw_piece(p, center, cell, PIECE_NAMES[kind], promoted=kind >= 9, rotated=color != int(self.flipped))
         p.end()
 
     # ピクセル座標から//cellでマス位置へ変換し、盤内のクリックだけを通知します。
