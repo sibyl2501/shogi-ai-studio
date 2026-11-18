@@ -82,10 +82,10 @@ exec "$runtime_candidates[1]" -m src.main >> "$PROJECT_DIR/reports/app.log" 2>&1
     for name in ("com.apple.FinderInfo", "com.apple.ResourceFork"):
         subprocess.run(["/usr/bin/xattr", "-dr", name, str(bundle)], capture_output=True)
     # ダブルクリックでの開発用起動。通常の.appと同じソースを読み込みます。
-    development = ROOT / "開発用に起動.command"
+    development = ROOT / "scripts/開発用に起動.command"
     development.write_text('''#!/bin/zsh
 set -eu
-PROJECT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+PROJECT_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
 exec "$PROJECT_DIR/.venv/bin/python" -m src.main
 ''', encoding="utf-8")

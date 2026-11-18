@@ -13,6 +13,29 @@ from src.ai.model import load_model, save_model
 from scripts.create_samples import create_samples
 
 
+def distribution_files(root, archive):
+    archive = archive.resolve()
+    excluded = {".venv", ".runtime", ".git", "__pycache__", ".pytest_cache",
+                ".mypy_cache", ".ruff_cache", "data", "checkpoints", "reports", ".DS_Store"}
+    for folder, directories, names in root.walk():
+        relative = folder.relative_to(root)
+        if relative.parts == ("assets",):
+            excluded_here = {"qt"}  # 起動時にインストール済みQtから配置します。
+        elif relative.parts == ("records",):
+            excluded_here = {"imports", "played"}
+        else:
+            excluded_here = set()
+        # 除外するフォルダは中まで探索しません。.appはビルドで作り直せる生成物です。
+        directories[:] = sorted(
+            name for name in directories
+            if name not in excluded and name not in excluded_here and not name.endswith(".app")
+        )
+        for name in sorted(names):
+            path = folder / name
+            if name not in excluded and path.suffix not in {".pyc", ".pyo"} and path != archive and path.is_file():
+                yield path
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--qa-root", required=True)
@@ -42,7 +65,7 @@ def main():
 4. 「新規：ランダムな初期値から学習」を選び、「学習を開始」を押します。
 5. 学習後、「対局」で保存されたモデルを選択します。「比較・記録」で未学習モデルとも比べられます。
 
-VS Codeでは「将棋AI.code-workspace」を開いてください。通常起動もソースを直接読むため、編集後はソフトを終了して起動し直すと反映されます。
+VS Codeでは「scripts/将棋AI.code-workspace」を開いてください。通常起動もソースを直接読むため、編集後はソフトを終了して起動し直すと反映されます。
 
 未学習モデルと、デモ棋譜による学習済みモデルを同梱しています。デモは自動生成した合法手の棋譜であり、強い実戦棋譜を学習したものではありません。
 あなたが入手する実戦棋譜では、まだ学習していません。10〜100局は体験の出発点で、棋力は実際の結果を見て判断してください。
@@ -52,18 +75,10 @@ VS Codeでは「将棋AI.code-workspace」を開いてください。通常起�
 """
     (outputs / "将棋AI_はじめに.md").write_text(quickstart, encoding="utf-8")
     archive = outputs / "将棋AI_ソースとモデル.zip"
-    excluded = {".venv", ".runtime", "__pycache__", "data", "checkpoints", "reports", ".DS_Store"}
     count = 0
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as package:
-        for path in sorted(ROOT.rglob("*")):
-            relative = path.relative_to(ROOT)
-            if not path.is_file() or any(part in excluded for part in relative.parts):
-                continue
-            if relative.parts[:2] == ("assets", "qt"):
-                continue  # 起動時にインストール済みQtから配置します。
-            if relative.parts[:2] in (("records", "imports"), ("records", "played")):
-                continue
-            package.write(path, Path("将棋AI") / relative)
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as package:
+        for path in distribution_files(ROOT, archive):
+            package.write(path, Path("将棋AI") / path.relative_to(ROOT))
             count += 1
     print(json.dumps({"desktop": str(ROOT), "source_archive": str(archive), "files": count,
                       "archive_bytes": archive.stat().st_size, "models": [p.name for p in MODELS.glob("*.pt")]}, ensure_ascii=False, indent=2))

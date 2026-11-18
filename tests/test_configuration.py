@@ -6,6 +6,7 @@ from unittest.mock import patch
 from src.main import ensure_initial_model
 from src.ai.model import load_model
 from src.ui.model_list import model_choices
+from scripts.finalize import distribution_files
 
 
 class ConfigurationTests(unittest.TestCase):
@@ -46,6 +47,23 @@ class ConfigurationTests(unittest.TestCase):
                 "自分のモデル.pt": "自分のモデル",
             })
             self.assertEqual(replacements[str(root / f"{run}_e0001.pt")], str(root / f"{run}_e0015.pt"))
+
+    def test_distribution_keeps_source_models_and_samples(self):
+        included = {"src/main.py", "models/demo.pt", "records/samples/demo.kif", "assets/icon.png",
+                    "scripts/開発用に起動.command", "将棋AIを起動.command", "README.md"}
+        excluded = {".git/objects/history", ".pytest_cache/state", "assets/qt/plugin",
+                    "将棋AI.app/Contents/MacOS/将棋AI", ".venv/bin/python", "src/main.pyc",
+                    "records/imports/imported.kif", "records/played/match.kif", "outputs/package.zip"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in included | excluded:
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+
+            packaged = {path.relative_to(root).as_posix()
+                        for path in distribution_files(root, root / "outputs/package.zip")}
+            self.assertEqual(packaged, included)
 
 
 if __name__ == "__main__":
