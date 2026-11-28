@@ -1,4 +1,12 @@
-"""【5/6】自己対局の勝敗報酬で方策モデルを更新するREINFORCE強化学習。"""
+"""【5/6】自己対局の勝敗報酬で方策モデルを更新するREINFORCE強化学習。
+
+【REINFORCE（方策勾配法）の考え方】
+1. AIに何局か対局させ、指した手をすべて記録します。
+2. 勝った側が指した手には「+」、負けた側の手には「−」のご褒美（報酬）を付けます。
+3. 「+」の手は次から選ばれやすく、「−」の手は選ばれにくくなるようにAIの重みを直します。
+これを「世代」として繰り返します。お手本の棋譜が要らない代わりに、結果が偶然に左右されやすく、
+多くの対局数が必要になる学習方法です（少ない局数では強くなる保証はありません）。
+"""
 import argparse
 import json
 import math
@@ -18,6 +26,13 @@ from .features import ACTION_SIZE, encode_board, legal_moves_and_labels
 from .model import load_model, save_model
 from .train import choose_device, emit
 
+# 自己対局学習の標準設定。
+#   generations    … 「対局→更新」を何回繰り返すか
+#   games          … 1世代で何局対局するか（先後を公平にするため偶数）
+#   temperature    … 指し手のばらつき具合。大きいほどいろいろな手を試します
+#   discount       … 終局から遠い手ほど報酬を少しずつ小さくする割合（0.995なら1手さかのぼるごとに0.5%減）
+#   entropy_weight … 1つの手ばかり選ぶようにならないよう、選び方の多様さにも少し点を与える重み
+#   material_reward… 手数上限で引き分けたとき、駒の損得を小さな報酬として使うかどうか
 DEFAULT_CONFIG = {
     "generations": 3, "games": 8, "max_plies": 512, "batch_size": 16,
     "learning_rate": 0.0001, "temperature": 1.0, "discount": 0.995,
@@ -56,6 +71,7 @@ def terminal_reward(board, result, use_material):
     winner, reason = result
     if winner is not None:
         return (1.0 if winner == 0 else -1.0), "win_loss"
+    # tanh は値を -1〜+1 に収める関数。駒得が大きくても補助報酬は最大±0.25 に留め、本物の勝敗（±1）より小さくします。
     if use_material and reason.startswith("手数上限"):
         return 0.25 * math.tanh(material_score(board) / 2000.0), "material_at_limit"
     return 0.0, "draw"
@@ -73,6 +89,7 @@ def sample_move(model, board, rng, temperature, device):
         scores = model(x)[0, labels].cpu().numpy().astype(np.float64)
     if not np.isfinite(scores).all():
         raise ValueError("モデルが正常な数値を出力しませんでした。")
+    # 温度付きソフトマックスで確率に直します（最大値を引くのは、exp の計算で数値があふれないようにするため）。
     probabilities = np.exp((scores - scores.max()) / temperature)
     probabilities /= probabilities.sum()
     index = int(rng.choice(len(moves), p=probabilities))
@@ -91,6 +108,8 @@ def play_game(model, opponent, config, rng, learner_color, stopping, progress):
             result = board.turn, "入玉宣言（27点法）"
         if result is not None:
             break
+        # learner_color が None（同じモデル同士）なら両側の手を学習に使い、
+        # 固定の相手と戦う場合は学習する側の手だけを記録します。
         learning_turn = learner_color is None or board.turn == learner_color
         player = model if learning_turn else opponent
         move, action = sample_move(player, board, rng, config["temperature"], config["device"])
@@ -103,6 +122,8 @@ def play_game(model, opponent, config, rng, learner_color, stopping, progress):
         if len(moves) % 16 == 0:
             progress(len(moves))
     reward, reward_kind = terminal_reward(board, result, config["material_reward"])
+    # reward は先手から見た値なので、後手の手には符号を反転して「その手を指した側から見た報酬」にします。
+    # さらに discount の (残り手数) 乗を掛け、終局に近い手ほど結果への影響が大きいとみなします。
     for step in steps:
         own_reward = reward if step["color"] == 0 else -reward
         step["reward"] = own_reward * config["discount"] ** (len(moves) - 1 - step["ply"])
@@ -113,17 +134,22 @@ def play_game(model, opponent, config, rng, learner_color, stopping, progress):
 
 # 勝った時の手を選びやすく・負けた手を選びにくくし、1つの手に偏りすぎないよう調整する損失値を計算する関数。
 def reinforce_loss(scores, actions, rewards, temperature, entropy_weight, legal=None):
+    # log_probs：各手を選ぶ確率の対数。chosen は実際に指した手の分だけを取り出したものです。
     log_probs = torch.log_softmax(scores / temperature, dim=1)
     chosen = log_probs.gather(1, actions[:, None]).squeeze(1)
     terms = log_probs.exp() * log_probs
     if legal is not None:
         terms = torch.where(legal, terms, torch.zeros_like(terms))
+    # エントロピー：確率がいろいろな手に散らばっているほど大きくなる値（選び方の多様さ）。
     entropy = -terms.sum(dim=1)
+    # 「報酬 × その手の確率の対数」を大きくしたいので、符号を反転して最小化する損失にします。
+    # 報酬が＋ならその手の確率が上がる方向へ、−なら下がる方向へ重みが直されます。
     return (-chosen * rewards - entropy_weight * entropy).sum()
 
 
 # 1世代で集めた全対局の報酬付き局面から変化量をためて、最後に1回だけAIの重みを更新する関数。
 def update_policy(model, optimizer, games, config, rng, stopping, progress):
+    # 報酬が0（引き分け）の局面は重みを動かさないので、計算を省くため最初に除きます。
     steps = [step for game in games for step in game["steps"] if abs(step["reward"]) > 1e-12]
     result = {"positions": len(steps), "updated": False, "loss": None}
     if not steps or stopping():
@@ -156,12 +182,14 @@ def update_policy(model, optimizer, games, config, rng, stopping, progress):
                               config["temperature"], config["entropy_weight"], legal=legal)
         if not torch.isfinite(loss):
             raise ValueError("自己対局学習の数値が不安定になりました。学習率を下げてください。")
+        # 全局面の平均になるよう len(steps) で割ってから修正量をためていきます（重みの更新はまだしません）。
         (loss / len(steps)).backward()
         loss_sum += loss.item()
         progress(min(offset + len(batch), len(steps)), len(steps))
     if stopping():
         optimizer.zero_grad(set_to_none=True)
         return result
+    # ためた修正量で、この世代につき1回だけ重みを直します。
     nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
     optimizer.step()
     result.update(updated=True, loss=loss_sum / len(steps))
@@ -214,8 +242,10 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
             if stopping():
                 break
             games = []
+            # 世代ごとに種を変えた乱数を使い、毎世代違う対局になるようにします（同じ設定なら再現も可能）。
             rng = np.random.default_rng(config["seed"] + generation)
             for game_number in range(1, config["games"] + 1):
+                # 固定の相手と戦う場合は、1局ごとに学習側の先手・後手を入れ替えて公平にします。
                 learner_color = None if str(opponent) == "self" else (game_number - 1) % 2
                 game = play_game(model, fixed, config, rng, learner_color, stopping,
                     lambda ply: emit("selfplay_progress", generation=generation,
@@ -234,6 +264,7 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
                 games.append(game)
                 save_report()
                 emit("selfplay_game", **brief)
+            # 1世代分の対局がそろわないまま停止した場合は、偏ったデータで更新しないよう、その世代の更新を行いません。
             if stopping() or len(games) != config["games"]:
                 break
             metrics = update_policy(model, optimizer, games, config, rng, stopping,

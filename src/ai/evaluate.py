@@ -1,4 +1,9 @@
-"""【6/6】未使用棋譜（test区分）での正解率計測と、モデル同士の比較対局。"""
+"""【6/6】未使用棋譜（test区分）での正解率計測と、モデル同士の比較対局。
+
+- test モード ：学習にも確認にも使っていない棋譜で「次の一手をどれくらい当てられるか」を測ります。
+- match モード：2つのモデルを実際に対局させて勝ち負けを数えます。
+正解率が高いことと、対局で強いことは別の話なので、両方を見るのがおすすめです。
+"""
 import argparse
 import time
 from datetime import datetime
@@ -25,6 +30,8 @@ def compare(model_a, model_b, games=6, max_plies=256, seed=2026, stop_file=None)
     for game_index in range(games):
         if stop_file and Path(stop_file).exists():
             break
+        # 毎局同じ初手から始めると同じ対局ばかりになるため、最初の4手をランダムに決めます。
+        # game_index // 2 を種にするので、2局ずつ同じ開始局面になり、先後を入れ替えて公平に比べられます。
         opening_rng = np.random.default_rng(seed + game_index // 2)
         board = cshogi.Board()
         opening = []
@@ -33,7 +40,7 @@ def compare(model_a, model_b, games=6, max_plies=256, seed=2026, stop_file=None)
             move = moves[int(opening_rng.integers(len(moves)))]
             opening.append(cshogi.move_to_usi(move))
             board.push(move)
-        a_color = game_index % 2
+        a_color = game_index % 2  # 偶数局目はAが先手、奇数局目はAが後手
         rng = np.random.default_rng(seed + 100_000 + game_index)
         record = None
         while not record:
@@ -46,6 +53,7 @@ def compare(model_a, model_b, games=6, max_plies=256, seed=2026, stop_file=None)
                 record = board.turn, "入玉宣言（27点法）"
                 break
             player = a if board.turn == a_color else b
+            # 温度0.6で少しばらつかせます（0だと同じ開始局面からは毎回まったく同じ対局になるため）。
             move = player.choose(board, rng, temperature=0.6)
             if move is None or not board.is_legal(move):
                 raise ValueError("比較対局で不正な指し手が発生しました。")

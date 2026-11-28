@@ -1,4 +1,15 @@
-"""メイン画面と各タブ、非同期スレッド（QThread）・学習プロセス（QProcess）の制御。"""
+"""メイン画面と各タブ、非同期スレッド（QThread）・学習プロセス（QProcess）の制御。
+
+【画面を固まらせないための2つの仕組み】
+- QThread（Worker）：AIの1手の思考や棋譜の取り込みなど、数秒で終わる処理を裏のスレッドで動かします。
+- QProcess        ：学習・比較対局・自己対局など、数分〜数時間かかる処理を別のPythonプロセスとして起動します。
+                     別プロセスにしておくと、学習中に重くなったりエラーで落ちたりしても画面は巻き込まれません。
+                     進み具合は相手プロセスが1行ずつ出力するJSON（train.py の emit）を読み取って表示します。
+
+【Qtの約束ごと】
+画面部品（ボタンやラベル）を触ってよいのは、画面のスレッド（メインスレッド）だけです。
+裏スレッドの結果は Signal（合図）で画面側へ送り、画面側の関数で表示を更新します。
+"""
 import json
 import sys
 import traceback
@@ -67,6 +78,7 @@ QWidget#gamePage QListWidget::item:selected { background: #495848; color: #fff2d
 
 # 画面が固まらないよう、数秒かかる処理（AIの1手思考や棋譜取込）を裏のスレッドで実行するクラス。
 class Worker(QThread):
+    # 裏スレッドから画面側へ結果を届けるための合図。done は成功時の戻り値、error はエラー文を運びます。
     done = Signal(object)
     error = Signal(str)
 
@@ -107,6 +119,7 @@ class LossChart(QWidget):
             return
         values = [r["train_loss"] for r in self.history]
         validation = [(r.get("validation") or {}).get("loss") for r in self.history]
+        # グラフの縦軸の上限。いちばん大きい誤差より1割高くして、線が上端に張り付かないようにします。
         maximum = max(values + [v for v in validation if v is not None]) * 1.1 or 1
         p.setPen(QColor("#8593a2"))
         for i in range(5):
@@ -161,7 +174,7 @@ class MainWindow(QMainWindow):
         self.job_error = False
         self.job_kind = None
         self.model_info_cache = {}
-        self.player_cache = (None, None)
+        self.player_cache = (None, None)  # (モデルファイルの識別情報, 読み込み済みのAI)。同じモデルを毎手読み直さないための記憶
         self.board = cshogi.Board()
         self.moves = []
         self.move_texts = []
@@ -169,9 +182,9 @@ class MainWindow(QMainWindow):
         self.human_color = 0
         self.game_token = 0  # 対局切替時に進め、古いAI推論結果を破棄する整理券番号
         self.thinking = False
-        self.replay_only = False
-        self.review_index = 0
-        self.selected = self.selected_hand = None
+        self.replay_only = False  # True のときは「棋譜を開く」で読み込んだ棋譜の閲覧中（指せない）
+        self.review_index = 0     # 盤に表示している手数。len(self.moves) と同じなら最新局面を表示中
+        self.selected = self.selected_hand = None  # 選択中の盤上の駒のマス番号 / 選択中の持ち駒の種類
         central = QWidget()
         outer = QVBoxLayout(central)
         outer.setContentsMargins(26, 18, 26, 18)
@@ -500,6 +513,7 @@ class MainWindow(QMainWindow):
         combos = (self.game_model, self.train_source, self.compare_a, self.compare_b,
                   self.self_source, self.self_opponent)
         previous = [combo.currentData() for combo in combos]
+        # 選択肢を作り直している間に「選択が変わった」合図が何度も飛ばないよう、一時的に合図を止めます。
         for combo in combos:
             combo.blockSignals(True)
             combo.clear()
@@ -512,6 +526,7 @@ class MainWindow(QMainWindow):
             for combo in combos:
                 combo.addItem(name, path)
                 combo.setItemData(combo.count() - 1, Path(path).name, Qt.ToolTipRole)
+        # 作り直す前に選んでいたモデルを選び直します。同じ学習のより新しい回があれば、そちらへ自動で切り替えます。
         for combo, old_path in zip(combos, previous):
             selected = combo.findData(replacements.get(old_path, old_path))
             if selected >= 0:
@@ -530,6 +545,7 @@ class MainWindow(QMainWindow):
         import torch
         path = Path(path)
         stat = path.stat()
+        # 「パス・更新日時・サイズ」が同じなら中身も同じとみなし、重いファイル読み込みを省きます。
         key = (str(path), stat.st_mtime_ns, stat.st_size)
         if key not in self.model_info_cache:
             bundle = torch.load(path, map_location="cpu", weights_only=True)
@@ -581,6 +597,7 @@ class MainWindow(QMainWindow):
         if self.moves and not self.result and not self.replay_only:
             if QMessageBox.question(self, "新しい対局", "現在の対局を終えて、新しい対局を始めますか？") != QMessageBox.Yes:
                 return
+        # 整理券番号を進めておくと、前の対局でまだ考え中だったAIの答えが届いても無視されます。
         self.game_token += 1
         self.board = cshogi.Board()
         self.moves, self.move_texts = [], []
@@ -599,6 +616,7 @@ class MainWindow(QMainWindow):
     # 現在の局面・選択中の駒・移動できるマス・手番メッセージを盤面と画面ラベルへ反映する関数。
     def update_game(self):
         board = self.board
+        # 過去の手数を振り返っているときは、初期局面からその手数まで指し直した盤面を表示します。
         if self.review_index != len(self.moves):
             board = cshogi.Board()
             for move in self.moves[:self.review_index]:
@@ -609,6 +627,7 @@ class MainWindow(QMainWindow):
         view.flipped = bool(self.human_color)
         view.selected = self.selected
         view.destinations = set()
+        # 選択中の駒（または持ち駒）で行ける合法なマスを集め、盤上に緑色で表示します。
         if self.review_index == len(self.moves) and not self.result and not self.thinking:
             for move in board.legal_moves:
                 if self.selected is not None and not cshogi.move_is_drop(move) and cshogi.move_from(move) == self.selected:
@@ -668,6 +687,8 @@ class MainWindow(QMainWindow):
                 candidates.append(move)
         if candidates:
             move = candidates[0]
+            # 同じ移動元・移動先で候補が2つある ＝ 「成る」と「成らない」の両方が合法なので、人に選んでもらいます。
+            # （行き所のない駒のように成るしかない場合は候補が1つなので、確認せずに成ります。）
             if len(candidates) == 2:
                 answer = QMessageBox.question(self, "成りの選択", "この駒を成りますか？", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
                 if answer == QMessageBox.Cancel:
@@ -676,6 +697,8 @@ class MainWindow(QMainWindow):
             self.play_move(move)
             self.maybe_ai()
             return
+        # 指し手にならないマスがクリックされたときは、自分の駒なら「選択」、それ以外なら選択解除にします。
+        # piece & 16 が立っていれば後手の駒です。
         piece = self.board.pieces[square]
         self.selected = square if piece and (1 if piece & 16 else 0) == self.human_color else None
         self.selected_hand = None
@@ -719,15 +742,24 @@ class MainWindow(QMainWindow):
             self.update_game()
             self.autosave_game()
             return
+        # AIの読み込み（とその記憶 player_cache の書き換え）は画面のスレッドで先に済ませます。
+        # 裏スレッドで行うと、思考中に新しい対局を始めたとき、2つのスレッドが同時に記憶を書き換える恐れがあるためです。
+        try:
+            player = self.get_player(self.active_model)
+        except Exception:
+            self.show_error(traceback.format_exc())
+            return
         self.thinking = True
         self.update_game()
-        token, sfen, model_path = self.game_token, self.board.sfen(), self.active_model
+        # 裏スレッドには「盤面そのもの」ではなく SFEN 文字列（盤面のコピー）を渡し、画面側の盤面と干渉しないようにします。
+        token, sfen = self.game_token, self.board.sfen()
 
         # 裏スレッドでAIモデルを動かし、指す手を1つ選んで返す内部関数。
         def predict():
             import torch
             torch.set_num_threads(default_threads())
-            return self.get_player(model_path).choose(cshogi.Board(sfen), np.random.default_rng(), temperature=.15)
+            # 温度0.15：ほぼ最善手を選びつつ、毎局まったく同じ指し方にならない程度に少しだけばらつかせます。
+            return player.choose(cshogi.Board(sfen), np.random.default_rng(), temperature=.15)
 
         # AIが選んだ手を受け取り、同じ対局が続いている場合だけ盤面へ指す内部関数。
         def done(move):
@@ -826,6 +858,7 @@ class MainWindow(QMainWindow):
     # 「◀ / ▶ / 最新局面」ボタンから指定手数へ移動し、二重更新を防ぎながら盤面を切り替える関数。
     def set_review(self, index):
         index = min(max(0, index), len(self.moves))
+        # リストの選択を変えると review_move も呼ばれて二重に描き直されるため、合図を一時的に止めます。
         self.move_list.blockSignals(True)
         self.move_list.setCurrentRow(index)
         self.move_list.blockSignals(False)
@@ -923,12 +956,14 @@ class MainWindow(QMainWindow):
             return
         self.job_kind = kind
         self.job_error = False
+        # 停止の合図は「このファイルが作られたら止まる」という約束で伝えます（別プロセスへ確実に届く簡単な方法）。
         self.stop_file = REPORTS / f".stop_{datetime.now():%Y%m%d_%H%M%S_%f}"
         arguments += ["--stop-file", str(self.stop_file)]
         self.stdout_buffer = b""
         self.stderr_text = ""
         self.process = QProcess(self)
         environment = QProcessEnvironment.systemEnvironment()
+        # PYTHONUNBUFFERED：出力をためずにすぐ送らせ、進み具合が遅れずに画面へ届くようにします。
         environment.insert("PYTHONUNBUFFERED", "1")
         environment.insert("OMP_NUM_THREADS", str(default_threads()))
         self.process.setProcessEnvironment(environment)
@@ -941,6 +976,7 @@ class MainWindow(QMainWindow):
         self.stop_train.setEnabled(kind == "train")
         self.stop_match.setEnabled(kind in ("match", "test"))
         self.stop_selfplay.setEnabled(kind == "selfplay")
+        # sys.executable ＝ 今このアプリを動かしている Python。同じ仮想環境のまま別プロセスを起動できます。
         self.process.start(sys.executable, ["-m", module, *arguments])
 
     # 別プロセスから出たエラー出力を受け取って記録用にためておく関数。
@@ -949,6 +985,8 @@ class MainWindow(QMainWindow):
 
     # 別プロセスから届く出力を改行ごとに区切り、1行ずつのJSON連絡として読み取る関数（文字分断防止）。
     def read_process(self):
+        # 出力は途中で区切られて届くことがある（日本語の1文字が2回に分かれることも）ため、
+        # 改行が来るまでためておき、1行そろったものから順に JSON として読みます。
         self.stdout_buffer += bytes(self.process.readAllStandardOutput())
         while b"\n" in self.stdout_buffer:
             line, self.stdout_buffer = self.stdout_buffer.split(b"\n", 1)
@@ -1098,6 +1136,8 @@ class MainWindow(QMainWindow):
 
     # ウィンドウを閉じるとき、実行中の学習や裏スレッドが安全に終わるのを待ってから途中棋譜を保存して閉じる関数。
     def closeEvent(self, event):
+        # 学習などが動いている間は、いったん閉じるのをやめて停止を依頼し、
+        # 保存が終わって job_finished が呼ばれた後に改めて閉じます（close_requested がその目印）。
         running = self.process and self.process.state() != QProcess.NotRunning
         if running:
             self.close_requested = True

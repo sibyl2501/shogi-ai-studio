@@ -46,10 +46,12 @@ def analyze_kif(path):
             last_move.add(cshogi.move_from(move))
         board.push(move)
 
+        # 解析では手数上限で打ち切らないよう、上限を非常に大きく（10000手）しています。
         result = outcome(board, max_plies=10000)
         if result is None and declaring_win(board):
             result = (board.turn, "入玉宣言可能（27点法）")
         raw = material_score(board)
+        # 勝敗による「±3000点」表示は最終手だけに使い、途中の手は駒の損得で評価します。
         score, label = position_evaluation(board, result if ply == len(positions) else None)
         if ply == len(positions):
             final_result = result
@@ -144,6 +146,7 @@ class EvaluationChart(QWidget):
             return
 
         peak = max(abs(e["score"]) for e in self.entries)
+        # 縦軸の範囲を、その棋譜の最大の差を500点単位で切り上げた値にします（最低±1000、最大±3000）。
         limit = min(EVALUATION_LIMIT, max(1000, ((peak + 499) // 500) * 500))
 
         p.setFont(QFont("Hiragino Sans", 10))
@@ -165,6 +168,7 @@ class EvaluationChart(QWidget):
             area.lineTo(QPointF(points[-1].x(), mid_y))
             area.closeSubpath()
 
+            # 同じ塗り領域を「上半分だけ（青＝先手有利）」「下半分だけ（茶＝後手有利）」に切り抜いて2回塗ります。
             p.save()
             p.setClipRect(QRectF(rect.left(), rect.top(), rect.width(), rect.height() / 2))
             p.fillPath(area, QColor(45, 115, 140, 58))
