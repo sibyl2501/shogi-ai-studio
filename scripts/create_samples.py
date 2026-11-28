@@ -1,7 +1,4 @@
-# 外部データなしで動作確認するため、短い開始手順＋ランダム合法手の棋譜を作ります。
-# この棋譜で予測を学習できても、強い棋士の指し手を学んだことにはなりません。
-
-"""外部棋譜ではない、開発・操作確認用の合法手サンプルを生成します。"""
+"""外部棋譜を使わない、開発・動作確認用の合法手サンプル生成スクリプト。"""
 import random
 from pathlib import Path
 import cshogi
@@ -18,6 +15,7 @@ PREFIXES = [
 ]
 
 
+# 短い序盤手順とランダムな合法手を組み合わせて、動作確認用のミニ棋譜KIFを指定局数だけ作る関数。
 def create_samples(folder=None, count=12):
     prepare()
     folder = Path(folder) if folder else RECORDS / "samples"
@@ -25,7 +23,6 @@ def create_samples(folder=None, count=12):
     for index in range(count):
         board = cshogi.Board()
         moves = []
-        # 一部の初期手順がルールに合わない場合は、正常な直前までを使います。
         for usi in PREFIXES[index % len(PREFIXES)].split():
             move = board.move_from_usi(usi)
             if not board.is_legal(move):
@@ -41,7 +38,7 @@ def create_samples(folder=None, count=12):
             board.push(move)
         path = folder / f"デモ_{index + 1:02d}.kif"
         export_kif(path, moves, ("開発用サンプル先手", "開発用サンプル後手"))
-        text = path.read_text()
+        text = path.read_text(encoding="utf-8")
         path.write_text("# 外部の実戦棋譜ではありません。操作・開発確認用に自動生成。棋力向上は保証しません。\n" + text, encoding="utf-8")
     return sorted(folder.glob("*.kif"))
 
@@ -49,4 +46,3 @@ def create_samples(folder=None, count=12):
 if __name__ == "__main__":
     paths = create_samples()
     print(f"動作確認用の棋譜を{len(paths)}局作成しました。")
-

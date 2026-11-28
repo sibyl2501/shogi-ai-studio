@@ -1,14 +1,4 @@
-# 【読む順番 5/6】棋譜の正解ではなく、対局後の報酬を使って方策を更新します。
-# REINFORCE：良い報酬を得た手の確率を上げ、悪い報酬を得た手の確率を下げる方策勾配法です。
-# 1世代＝同じ重みで複数局を生成 → 全局の報酬から勾配を蓄積 → 1回だけ重みを更新。
-# 価値ネットワーク、探索木、勝率予測を組み合わせた方式は実装していません。
-
-"""自己対局の報酬で既存の方策モデルを更新する、小規模な方策勾配学習。
-
-探索や価値ネットワークは使いません。各世代の全対局を更新前の方策で
-生成し、温度もそろえたREINFORCE勾配を蓄積して一度だけ更新します。
-途中停止時は未完了の世代を更新せず、完了世代のモデルを残します。
-"""
+"""【5/6】自己対局の勝敗報酬で方策モデルを更新するREINFORCE強化学習。"""
 import argparse
 import json
 import math
@@ -23,7 +13,7 @@ import torch
 from torch import nn
 
 from src.paths import STORAGE, atomic_json, prepare
-from src.game.rules import outcome, declaring_win, export_kif
+from src.game.rules import outcome, declaring_win, export_kif, material_score
 from .features import ACTION_SIZE, encode_board, legal_moves_and_labels
 from .model import load_model, save_model
 from .train import choose_device, emit
@@ -36,8 +26,7 @@ DEFAULT_CONFIG = {
 }
 
 
-# 既定値に利用者の設定を上書きし、計算前に範囲を確認します。
-# Pythonではboolもintの仲間なので、Trueが対局数1と解釈されないよう別途除外します。
+# 自己対局の設定値（世代数・局数・温度・学習率など）が正しい範囲にあるかチェックして整える関数。
 def validate_config(config):
     config = {**DEFAULT_CONFIG, **config}
     for key, low, high in (("generations", 1, 1000), ("games", 2, 100),
@@ -62,25 +51,8 @@ def validate_config(config):
     return config
 
 
-# 駒の価値を人が決めた単純な点数です。盤上の成駒と持ち駒を先手加算・後手減算します。
-# 玉の安全や詰み筋は評価しません。この数値だけで実戦の優劣が決まるわけではありません。
-def material_score(board):
-    """先手から見た駒の損得。将棋の正式な勝敗や勝率ではありません。"""
-    values = (0, 100, 300, 300, 400, 800, 1000, 500, 0,
-              500, 500, 500, 500, 1000, 1200)
-    score = sum((1 if piece < 16 else -1) * values[piece & 15]
-                for piece in board.pieces if piece)
-    hand_values = (100, 300, 300, 400, 500, 800, 1000)
-    for color, hand in enumerate(board.pieces_in_hand):
-        score += (1 if color == 0 else -1) * sum(n * v for n, v in zip(hand, hand_values))
-    return score
-
-
-# 勝敗は先手視点で+1/-1。手数上限の引き分けだけ、設定により駒の損得を補助に使います。
-# tanhは値を-1〜1へなめらかに収め、さらに0.25倍して正式勝敗より弱い報酬にします。
-# 千日手など他の引き分けに駒の損得の報酬は付けません。
+# 終局した盤面から先手視点のご褒美・反省点（勝ち+1、負け-1、手数上限時は駒損得で最大±0.25）を計算する関数。
 def terminal_reward(board, result, use_material):
-    """先手の報酬と由来を返します。手数上限の補助報酬は最大±0.25です。"""
     winner, reason = result
     if winner is not None:
         return (1.0 if winner == 0 else -1.0), "win_loss"
@@ -89,9 +61,7 @@ def terminal_reward(board, result, use_material):
     return 0.0, "draw"
 
 
-# 対局データを集める間は勾配を計算せず、合法手だけにsoftmaxをかけて抽選します。
-# 抽選時の温度と、後で損失を計算する温度を一致させることが重要です。
-# そうしないと「実際に手を選んだ確率」と「学習で仮定する確率」がずれます。
+# 対局中に合法手の中から温度付きの確率くじ引きで指し手を1つ選び、その手と通し番号を返す関数。
 def sample_move(model, board, rng, temperature, device):
     moves, labels = legal_moves_and_labels(board)
     if not moves:
@@ -109,6 +79,7 @@ def sample_move(model, board, rng, temperature, device):
     return moves[index], labels[index]
 
 
+# AI同士で1局を最初から終局まで指させ、各局面の記録と遡って割り当てた報酬をまとめて返す関数。
 def play_game(model, opponent, config, rng, learner_color, stopping, progress):
     board = cshogi.Board()
     steps, moves = [], []
@@ -120,25 +91,18 @@ def play_game(model, opponent, config, rng, learner_color, stopping, progress):
             result = board.turn, "入玉宣言（27点法）"
         if result is not None:
             break
-        # learner_color=Noneなら両者が同じ学習モデルを使い、両者の着手を保存します。
-        # 固定モデルやランダムとの対局なら、学習側の手番だけを保存します。
-        # 保存する局面はpush前です。push後の局面を正解の入力にすると対応が1手ずれます。
         learning_turn = learner_color is None or board.turn == learner_color
         player = model if learning_turn else opponent
         move, action = sample_move(player, board, rng, config["temperature"], config["device"])
         if not board.is_legal(move):
             raise ValueError("自己対局で不正な手を検出しました。")
         if learning_turn:
-            steps.append({"sfen": board.sfen(), "action": action, "color": board.turn,
-                          "ply": len(moves)})
+            steps.append({"sfen": board.sfen(), "action": action, "color": board.turn, "ply": len(moves)})
         moves.append(cshogi.move_to_usi(move))
         board.push(move)
         if len(moves) % 16 == 0:
             progress(len(moves))
     reward, reward_kind = terminal_reward(board, result, config["material_reward"])
-    # 同じ結果でも、後手の手には報酬の符号を反転して「その手を指した側の利得」にします。
-    # discount^残り手数で、終局から遠い手への報酬を小さくします（discount=1なら減衰なし）。
-    # 各手の良し悪しを個別に判定する仕組みではなく、終局の報酬をさかのぼって割り当てます。
     for step in steps:
         own_reward = reward if step["color"] == 0 else -reward
         step["reward"] = own_reward * config["discount"] ** (len(moves) - 1 - step["ply"])
@@ -147,29 +111,25 @@ def play_game(model, opponent, config, rng, learner_color, stopping, progress):
             "learner_color": learner_color}
 
 
-# scores:(B,13689)、actions:(B,)、rewards:(B,)。log_softmaxでlog確率を安定に計算します。
-# gatherは各行の「実際に選んだ手」の列だけを取り出します。[:,None]は(B,)→(B,1)。
-# 損失の主項は-報酬×log(選んだ手の確率)。最小化すると正報酬の手の確率が上がります。
-# entropy=-Σp log pは選択肢の散らばり。損失から引き、1種類の手へ早く偏りすぎるのを抑えます。
-# ここでは全局面の和を返し、呼び出し側で世代内の対象局面数で割ります。
-def reinforce_loss(scores, actions, rewards, temperature, entropy_weight):
+# 勝った時の手を選びやすく・負けた手を選びにくくし、1つの手に偏りすぎないよう調整する損失値を計算する関数。
+def reinforce_loss(scores, actions, rewards, temperature, entropy_weight, legal=None):
     log_probs = torch.log_softmax(scores / temperature, dim=1)
     chosen = log_probs.gather(1, actions[:, None]).squeeze(1)
-    entropy = -(log_probs.exp() * log_probs).sum(dim=1)
+    terms = log_probs.exp() * log_probs
+    if legal is not None:
+        terms = torch.where(legal, terms, torch.zeros_like(terms))
+    entropy = -terms.sum(dim=1)
     return (-chosen * rewards - entropy_weight * entropy).sum()
 
 
+# 1世代で集めた全対局の報酬付き局面から変化量をためて、最後に1回だけAIの重みを更新する関数。
 def update_policy(model, optimizer, games, config, rng, stopping, progress):
-    # 0報酬の引き分けには、勝敗を捏造して学習させません。
     steps = [step for game in games for step in game["steps"] if abs(step["reward"]) > 1e-12]
     result = {"positions": len(steps), "updated": False, "loss": None}
     if not steps or stopping():
         return result
-    # 更新前の同じ方策から集めた局面を分割して計算します。optimizer.stepは最後に1回だけです。
-    # バッチごとに重みを変えると、後のバッチは対局生成時と異なる方策で学ぶことになるためです。
-    # 報酬0の局面は上で除外されるので、引き分け0報酬の手にはエントロピー項も適用しません。
     order = rng.permutation(len(steps))
-    model.eval()  # 対局時と同じ方策。evalでも勾配は計算できます。
+    model.eval()
     optimizer.zero_grad(set_to_none=True)
     loss_sum = 0.0
     for offset in range(0, len(steps), config["batch_size"]):
@@ -189,29 +149,26 @@ def update_policy(model, optimizer, games, config, rng, stopping, progress):
             rewards.append(step["reward"])
             masks[index, labels] = True
         device = config["device"]
-        scores = model(torch.from_numpy(np.stack(xs)).to(device))
-        scores = scores.masked_fill(~torch.from_numpy(masks).to(device), -1e9)
+        legal = torch.from_numpy(masks).to(device)
+        scores = model(torch.from_numpy(np.stack(xs)).to(device)).masked_fill(~legal, -1e9)
         loss = reinforce_loss(scores, torch.tensor(actions, device=device),
                               torch.tensor(rewards, dtype=torch.float32, device=device),
-                              config["temperature"], config["entropy_weight"])
+                              config["temperature"], config["entropy_weight"], legal=legal)
         if not torch.isfinite(loss):
             raise ValueError("自己対局学習の数値が不安定になりました。学習率を下げてください。")
-        # 全体の局面数で割った勾配を各バッチから加算します。最後の端数バッチも同じ局面重みです。
-        # ここで毎回zero_gradすると、それまでのバッチの勾配が消えてしまいます。
         (loss / len(steps)).backward()
         loss_sum += loss.item()
         progress(min(offset + len(batch), len(steps)), len(steps))
     if stopping():
         optimizer.zero_grad(set_to_none=True)
         return result
-    # 停止要求があれば上で勾配を破棄し、世代の一部だけで更新しない設計です。
-    # 全バッチが完了した場合だけ、蓄積した勾配を整えて1回更新します。
     nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
     optimizer.step()
     result.update(updated=True, loss=loss_sum / len(steps))
     return result
 
 
+# 「対局を集める → AIを更新する → 世代モデルと棋譜を保存する」を指定世代数だけ繰り返す自己対局の本体関数。
 def selfplay(config, from_model, opponent="self", stop_file=None, output_root=None):
     config = validate_config(config)
     prepare()
@@ -226,8 +183,6 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
     config["device"] = choose_device(config["device"])
     model, _ = load_model(from_model)
     model.to(config["device"])
-    # 相手selfなら世代中の自分同士、randomなら学習しないランダム、パスなら固定モデルです。
-    # 固定相手はoptimizerへ渡さないので更新されません。学習モデルだけが世代ごとに変わります。
     fixed = None
     if str(opponent) not in ("self", "random"):
         fixed, _ = load_model(opponent)
@@ -243,9 +198,11 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
               "latest_model": None, "stopped": False,
               "note": "方策勾配学習。勝敗報酬は±1、正式な引き分けは0。設定有効時のみ、手数上限の駒の損得を最大±0.25の補助報酬にします。棋力向上を保証するものではありません。"}
 
+    # 停止ボタンや終了合図が届いているかを確認する内部関数。
     def stopping():
         return interrupted["stop"] or bool(stop_file and Path(stop_file).exists())
 
+    # ここまでの自己対局の勝敗や経過時間をレポートJSONへ保存する内部関数。
     def save_report():
         report["elapsed_seconds"] = time.monotonic() - started
         atomic_json(report_path, report)
@@ -279,9 +236,6 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
                 emit("selfplay_game", **brief)
             if stopping() or len(games) != config["games"]:
                 break
-            # 対局データをすべて集め終わってから更新に入ります。
-            # KIFは人が読める棋譜、JSONは学習に使った局面・報酬も含む記録です。
-            # 報酬がない世代は重みを更新せず、新しいモデルとしても保存しません。
             metrics = update_policy(model, optimizer, games, config, rng, stopping,
                 lambda done, total: emit("selfplay_update", generation=generation,
                     generations=config["generations"], done=done, total=total))
@@ -303,6 +257,9 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
                     "created": datetime.now().isoformat(timespec="seconds"),
                     "records": str(record_dir), "report": str(report_path)}
                 save_model(path, model, metadata)
+                for old in model_dir.glob(f"selfplay_{run_id}_g*.pt"):
+                    if old != path:
+                        old.unlink(missing_ok=True)
                 generation_record["model"] = report["latest_model"] = str(path)
             report["generations"].append(generation_record)
             save_report()
@@ -315,6 +272,7 @@ def selfplay(config, from_model, opponent="self", stop_file=None, output_root=No
         signal.signal(signal.SIGTERM, previous_sigterm)
 
 
+# コマンドライン引数から開始モデルや対戦相手を受け取り、自己対局学習を開始する入口の関数。
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
@@ -333,4 +291,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

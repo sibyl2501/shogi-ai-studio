@@ -1,26 +1,35 @@
-# アプリの入口です。python -m src.mainで、このモジュールのmain()が実行されます。
-# 保存フォルダ → 未学習モデル → Qtの準備 → 画面表示 → イベント待ち、の順に進みます。
-
-"""開発時はプロジェクト直下で `.venv/bin/python -m src.main` を実行。"""
+"""アプリの起動入口（`python -m src.main`）。"""
 import os
+import shutil
 import sys
 from pathlib import Path
-from src.paths import ROOT, MODELS, prepare
+from src.paths import ROOT, MODELS, prepare, default_threads
 
 
+# Mac上でウィンドウを正しく表示するための画面用部品（Qtプラグイン）を準備する関数。
+def prepare_platform():
+    import PySide6
+    source = Path(PySide6.__file__).parent / "Qt/plugins/platforms"
+    destination = ROOT / "assets/qt/plugins/platforms"
+    destination.mkdir(parents=True, exist_ok=True)
+    for path in source.glob("*.dylib"):
+        target = destination / path.name
+        if not target.exists() or target.stat().st_size != path.stat().st_size:
+            shutil.copyfile(path, target)
+    os.environ.setdefault("QT_QPA_PLATFORM_PLUGIN_PATH", str(destination))
+
+
+# まだ何も学習していない「初期状態のAIモデル」が無ければ1つ作成して保存する関数。
 def ensure_initial_model(config=None):
-    # 画面を開く前に読み込み、最初の着手時の遅延を避けます。
-    import torch
-    torch.set_num_threads(2)
     import json
+    import torch
+    torch.set_num_threads(default_threads())
     config = config if config is not None else json.loads((ROOT / "configs/training.json").read_text(encoding="utf-8"))
     width, blocks, seed = int(config["width"]), int(config["blocks"]), int(config["seed"])
     path = MODELS / ("00_未学習_seed42.pt" if (width, blocks, seed) == (48, 2, 42)
                      else f"00_未学習_w{width}_b{blocks}_seed{seed}.pt")
     if not path.exists():
         from src.ai.model import ShogiPolicy, save_model
-        # seedをそろえると同じ構造の初期重みを再現できます。未学習でもランダムな重みは存在します。
-        # fork_rngはこの範囲の前後で外側の乱数状態を保ち、モデル作成が他の乱数処理へ影響するのを避けます。
         with torch.random.fork_rng():
             torch.manual_seed(seed)
             save_model(path, ShogiPolicy(width=width, blocks=blocks),
@@ -29,12 +38,11 @@ def ensure_initial_model(config=None):
     return path
 
 
+# フォルダと初期AIを準備してからメイン画面を開き、アプリ終了まで操作を待ち受ける入口の関数。
 def main():
     prepare()
     ensure_initial_model()
-    from src.ui.platform import prepare_platform
     prepare_platform()
-    from PySide6.QtCore import Qt
     from PySide6.QtGui import QFont, QIcon
     from PySide6.QtWidgets import QApplication
     from src.ui.window import MainWindow
@@ -47,14 +55,10 @@ def main():
         app.setWindowIcon(QIcon(str(icon)))
     window = MainWindow()
     window.show()
-    # Finderからシェル経由で起動した場合にも前面へ表示します。
     window.raise_()
     window.activateWindow()
-    # app.exec()はクリックや再描画などを待つQtのイベントループです。
-    # ここをAI計算で長く占有すると画面が固まるため、window.pyはスレッドや別プロセスを使います。
     sys.exit(app.exec())
 
 
 if __name__ == "__main__":
     main()
-

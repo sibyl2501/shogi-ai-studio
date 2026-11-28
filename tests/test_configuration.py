@@ -4,8 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.main import ensure_initial_model
-from src.ai.model import load_model
-from src.ui.model_list import model_choices
+from src.ai.model import load_model, model_choices
 from scripts.finalize import distribution_files
 
 
@@ -61,7 +60,7 @@ class ConfigurationTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
 
-            packaged = {path.relative_to(root).as_posix()
+            packaged = {path.relative_to(root.resolve()).as_posix()
                         for path in distribution_files(root, root / "outputs/package.zip")}
             self.assertEqual(packaged, included)
 

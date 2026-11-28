@@ -1,11 +1,9 @@
-# プロジェクトの場所と、棋譜・モデル・レポートの保存先を一か所で管理します。
-# __file__はこのPythonファイルの場所。作業ディレクトリが違っても同じルートを求められます。
-
+"""プロジェクトルートと保存先パス・安全なJSON保存・スレッド数設定の管理。"""
 import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-# 自動テストでは保存先だけを分離し、ユーザーの棋譜を変更しません。
+# SHOGI_AI_DATA_HOME 指定時は保存先だけを分離します（自動テスト用）。
 STORAGE = Path(os.environ.get("SHOGI_AI_DATA_HOME", str(ROOT)))
 RECORDS = STORAGE / "records"
 MODELS = STORAGE / "models"
@@ -15,19 +13,27 @@ DATA = STORAGE / "data"
 DB = DATA / "positions.sqlite3"
 
 
-# parents=Trueで途中の親フォルダも作成、exist_ok=Trueで既存フォルダがあっても続行します。
+# 棋譜・モデル・記録などをしまう保存用フォルダをあらかじめ用意する関数。
 def prepare():
-    for folder in (RECORDS / "imports", RECORDS / "played", RECORDS / "samples", MODELS, CHECKPOINTS, REPORTS, DATA):
+    for folder in (RECORDS / "played", RECORDS / "samples", MODELS, CHECKPOINTS, REPORTS, DATA):
         folder.mkdir(parents=True, exist_ok=True)
 
 
-# JSONへ保存する共通処理。一時名へ書いてからreplaceで本来の名前へ置換します。
-# 読み手が書き込み途中のJSONを開く可能性を減らします。停電に対する完全な永続性保証ではありません。
+# 保存の途中でアプリが止まってもファイルが壊れないよう、仮ファイルに書いてから本番名へ入れ替える関数。
 def atomic_json(path, value):
     import json
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
     temporary.replace(path)
 
+
+# 設定ファイルからAI計算に使うCPUスレッド数を読み取り、1〜4の範囲に整えて返す関数。
+def default_threads():
+    import json
+    try:
+        config = json.loads((ROOT / "configs/training.json").read_text(encoding="utf-8"))
+        return max(1, min(int(config.get("threads", 2)), 4))
+    except Exception:
+        return 2

@@ -89,7 +89,7 @@ class DataTests(unittest.TestCase):
             files = create_samples(root / "samples", 6)
             initial, positions, digest, encoding = read_kif(files[0])
             other = root / "cp932.kif"
-            other.write_bytes(files[0].read_text().encode("cp932"))
+            other.write_bytes(files[0].read_text(encoding="utf-8").encode("cp932"))
             self.assertEqual(read_kif(other)[2], digest)
             db = root / "data.sqlite"
             report = import_files(files, db, copy_sources=False)
@@ -104,7 +104,7 @@ class DataTests(unittest.TestCase):
     def test_illegal_record_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "bad.kif"
-            path.write_text("手合割：平手\n手数----指手---------消費時間--\n1 ７六歩(77)\n2 ７五歩(76)\n3 中断\n")
+            path.write_text("手合割：平手\n手数----指手---------消費時間--\n1 ７六歩(77)\n2 ７五歩(76)\n3 中断\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 read_kif(path)
 
@@ -157,6 +157,9 @@ class ModelTests(unittest.TestCase):
                 train(config, db, resume=checkpoint, stop_file=stop, output_root=root / "resumed")
             full_path = sorted((root / "full/models").glob("*_e0003.pt"))[0]
             resumed_path = sorted((root / "resumed/models").glob("*_e0003.pt"))[0]
+            # 途中のe0001/e0002やpausedは自動整理され、最新エポックのみ残ることを確認
+            self.assertEqual(list((root / "full/models").glob("*.pt")), [full_path])
+            self.assertEqual(list((root / "resumed/models").glob("*.pt")), [resumed_path])
             first, _ = load_model(full_path)
             second, _ = load_model(resumed_path)
             for key in first.state_dict():

@@ -83,9 +83,8 @@ def main():
     QTest.qWait(100)
     window.grab().save(str(outputs / "学習画面.png"))
     trained = sorted(MODELS.glob("*_e0003.pt"))[-1]
-    earlier = sorted(MODELS.glob("*_e0001.pt"))[-1]
+    assert not list(MODELS.glob("*_e0001.pt"))
     for combo in (window.game_model, window.compare_a, window.train_source):
-        assert combo.findData(str(earlier)) == -1
         assert combo.itemText(combo.findData(str(trained))).startswith("棋譜学習・3回｜")
     window.compare_a.setCurrentIndex(window.compare_a.findData(str(trained)))
     window.tabs.setCurrentIndex(2)

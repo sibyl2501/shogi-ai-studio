@@ -1,7 +1,4 @@
-# macOSの.appというフォルダ構造・アイコン・起動用プログラムを作る開発用スクリプトです。
-# モデルを学習する処理ではなく、編集したPythonソースを起動しやすくする包装部分です。
-
-"""現在のMac用の起動用.appを作ります。編集後もソースを直接読みます。"""
+"""macOS用の起動用.app・アイコン・起動.commandファイルを生成します。"""
 import os
 import plistlib
 import subprocess
@@ -14,8 +11,9 @@ from PySide6.QtWidgets import QApplication
 from src.paths import ROOT
 
 
+# アプリアイコンを描いて「将棋AI.app」と起動用 .command ファイルをまとめて生成する関数。
 def main():
-    from src.ui.platform import prepare_platform
+    from src.main import prepare_platform
     prepare_platform()
     app = QApplication.instance() or QApplication([])
     assets = ROOT / "assets"
@@ -60,34 +58,18 @@ def main():
             "CFBundleExecutable": "将棋AI", "CFBundleIconFile": "AppIcon", "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "14.0", "LSMultipleInstancesProhibited": True}
     (bundle / "Contents/Info.plist").write_bytes(plistlib.dumps(info))
-    executable.write_text('''#!/bin/zsh
-set -eu
-PROJECT_DIR="$(cd -- "$(dirname -- "$0")/../../.." && pwd)"
-cd "$PROJECT_DIR"
-mkdir -p reports
-export PYTHONUNBUFFERED=1
-export OMP_NUM_THREADS=2
-export PYTHONPATH="$PROJECT_DIR:$PROJECT_DIR/.venv/lib/python3.12/site-packages"
-runtime_candidates=("$PROJECT_DIR"/.runtime/cpython-*/bin/python3.12(N))
-if (( ${#runtime_candidates} == 0 )); then
-  /usr/bin/osascript -e 'display alert "実行環境が見つかりません" message "将棋AIフォルダ全体を元の場所に戻してください。"'
-  exit 1
-fi
-exec "$runtime_candidates[1]" -m src.main >> "$PROJECT_DIR/reports/app.log" 2>&1
-''', encoding="utf-8")
-    executable.chmod(0o755)
-    # 上で作成したシェルの起動ファイルを、launcher.cからコンパイルしたネイティブ実行ファイルで置き換えます。
-    # 最終的に.appで動く入口を確認するときは、上のシェル文字列だけでなくlauncher.cを読んでください。
     subprocess.run(["/usr/bin/cc", "-Os", str(ROOT / "scripts/launcher.c"), "-o", str(executable)], check=True)
+    executable.chmod(0o755)
     for name in ("com.apple.FinderInfo", "com.apple.ResourceFork"):
         subprocess.run(["/usr/bin/xattr", "-dr", name, str(bundle)], capture_output=True)
-    # ダブルクリックでの開発用起動。通常の.appと同じソースを読み込みます。
     development = ROOT / "scripts/開発用に起動.command"
     development.write_text('''#!/bin/zsh
 set -eu
 PROJECT_DIR="$(cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$PROJECT_DIR"
-exec "$PROJECT_DIR/.venv/bin/python" -m src.main
+PYTHON_BIN="$PROJECT_DIR/.venv/bin/python"
+[[ -x "$PYTHON_BIN" ]] || PYTHON_BIN="$HOME/.local/share/shogi-ai-studio/venv/bin/python"
+exec "$PYTHON_BIN" -m src.main
 ''', encoding="utf-8")
     development.chmod(0o755)
     normal = ROOT / "将棋AIを起動.command"
@@ -97,7 +79,9 @@ PROJECT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 cd "$PROJECT_DIR"
 export OMP_NUM_THREADS=2
 export PYTHONPATH="$PROJECT_DIR"
-exec "$PROJECT_DIR/.venv/bin/python" -m src.main
+PYTHON_BIN="$PROJECT_DIR/.venv/bin/python"
+[[ -x "$PYTHON_BIN" ]] || PYTHON_BIN="$HOME/.local/share/shogi-ai-studio/venv/bin/python"
+exec "$PYTHON_BIN" -m src.main
 ''', encoding="utf-8")
     normal.chmod(0o755)
     signature = subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(bundle)], capture_output=True, text=True)
@@ -105,9 +89,7 @@ exec "$PROJECT_DIR/.venv/bin/python" -m src.main
         print("補助.appの署名は完了しませんでした。通常の起動ファイルは利用できます。")
         print(signature.stderr)
     print(f"作成しました：{bundle}")
-    print("通常起動もソースコードを直接読み込むため、編集後はアプリを終了して起動し直すと反映されます。")
 
 
 if __name__ == "__main__":
     main()
-

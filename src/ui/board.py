@@ -1,18 +1,101 @@
-# 盤面の描画とクリック位置の通知を担当するQtの部品です。着手を決定するのはwindow.py側です。
-# 表示の座標（左から何列・上から何行）とcshogiのマス番号を混同しないことが読み解く要点です。
-
+"""盤面・駒・持ち駒ボタンのカスタム描画とクリック座標の通知。"""
 import cshogi
 from PySide6.QtCore import Qt, QRectF, QPointF, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QFont
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QPushButton, QWidget
 from src.game.rules import PIECE_NAMES
-from .piece import draw_piece
+
+PIECE_OUTLINE = QPainterPath(QPointF(0, -.46))
+PIECE_OUTLINE.lineTo(.29, -.30)
+PIECE_OUTLINE.lineTo(.39, .40)
+PIECE_OUTLINE.lineTo(-.39, .40)
+PIECE_OUTLINE.lineTo(-.29, -.30)
+PIECE_OUTLINE.closeSubpath()
 
 
+# 盤上や持ち駒枠の指定された位置に、五角形の木目駒と駒の文字（成駒は赤・相手駒は逆向き）を描く関数。
+def draw_piece(painter, center, size, name, *, promoted=False, rotated=False, empty=False):
+    painter.save()
+    painter.translate(center)
+    if rotated:
+        painter.rotate(180)
+
+    painter.save()
+    painter.scale(size, size)
+    if empty:
+        painter.setPen(QPen(QColor("#626960"), .025))
+        painter.setBrush(QColor("#303630"))
+    else:
+        painter.fillPath(PIECE_OUTLINE.translated(0, .042), QColor(44, 25, 13, 95))
+        wood = QLinearGradient(-.28, -.43, .34, .43)
+        wood.setColorAt(0, QColor("#fff0c8"))
+        wood.setColorAt(.62, QColor("#eacd98"))
+        wood.setColorAt(1, QColor("#c99a60"))
+        painter.setPen(QPen(QColor("#785235"), .022))
+        painter.setBrush(wood)
+    painter.drawPath(PIECE_OUTLINE)
+    painter.restore()
+
+    font = QFont()
+    font.setFamilies(["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP"])
+    font.setPixelSize(max(1, round(size * .51)))
+    font.setWeight(QFont.Bold)
+    painter.setFont(font)
+    painter.setPen(QColor("#969c8e" if empty else "#8a2e22" if promoted else "#30231d"))
+    painter.drawText(QRectF(-size * .38, -size * .32, size * .76, size * .65), Qt.AlignCenter, name)
+    painter.restore()
+
+
+# 持ち駒1種類分の駒イラストと残り枚数バッジを表示し、クリックで選択できるボタン部品。
+class HandPieceButton(QPushButton):
+    # 持ち駒の種類名を受け取り、ボタンの大きさと初期枚数（0枚）を設定する初期化処理。
+    def __init__(self, piece_name):
+        super().__init__()
+        self.piece_name = piece_name
+        self.count = 0
+        self.setFixedSize(44, 44)
+        self.setCursor(Qt.PointingHandCursor)
+        self.set_count(0)
+
+    # 持ち駒の所持枚数を更新し、画面の再描画を予約する関数。
+    def set_count(self, count):
+        self.count = count
+        self.setText(f"{self.piece_name} {count}")
+        self.setAccessibleName(f"持ち駒の{self.piece_name}、{count}枚")
+        self.setToolTip(f"{self.piece_name} {count}枚")
+        self.update()
+
+    # ボタンの枠・駒の絵・右下の枚数バッジを実際に画面へ描く関数。
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        selected = self.isChecked() or self.hasFocus()
+        hovered = self.isEnabled() and self.underMouse()
+        border = "#c9ab71" if selected else "#859a85" if hovered else "#484f46"
+        background = "#485646" if selected else "#3a4439" if hovered else "#292e29"
+        painter.setPen(QPen(QColor(border)))
+        painter.setBrush(QColor(background))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(.5, .5, -.5, -.5), 6, 6)
+        draw_piece(painter, QPointF(21, 21), 36, self.piece_name, empty=self.count == 0)
+        if self.count:
+            badge = QRectF(self.width() - 20, self.height() - 17, 18, 15)
+            painter.setBrush(QColor("#242820"))
+            painter.setPen(QPen(QColor("#c9ab71")))
+            painter.drawRoundedRect(badge, 5, 5)
+            font = self.font()
+            font.setPixelSize(10)
+            font.setBold(True)
+            painter.setFont(font)
+            painter.setPen(QColor("#fff2cf"))
+            painter.drawText(badge, Qt.AlignCenter, str(self.count))
+        painter.end()
+
+
+# 木目の将棋盤・駒・移動先ハイライトを描き、クリックされたマス番号を親画面へ知らせる盤面部品。
 class ShogiBoard(QWidget):
-    # Signalは他の部品へ知らせる通知です。ここではクリックされたマス番号を整数で送ります。
     square_clicked = Signal(int)
 
+    # 空の将棋盤と表示状態（反転なし・未選択）を用意する初期化処理。
     def __init__(self):
         super().__init__()
         self.board = cshogi.Board()
@@ -23,20 +106,18 @@ class ShogiBoard(QWidget):
         self.setMinimumSize(450, 450)
         self.setCursor(Qt.PointingHandCursor)
 
-    # ウィンドウに合わせた盤面の左端・上端・1マスの大きさを返します。
-    # 描画とクリック判定で同じ計算を使うことで、見えているマスと押せるマスをそろえます。
+    # ウィンドウの大きさに合わせて「盤の左端・上端・1マスの幅」を計算して返す関数。
     def geometry_values(self):
         side = min(self.width() - 60, self.height() - 48)
         return (self.width() - side) / 2, (self.height() - side) / 2 + 5, side / 9
 
-    # 先手から見ると左端が9筋なので8-columnとします。後手表示ならさらに180度反転します。
-    # features.pyの反転はAI入力用、こちらは人が見る画面用です。
+    # 画面上の「左から何列目・上から何行目」を、将棋のマス番号（0〜80）に変換する関数。
     def display_square(self, column, row):
         square = (8 - column) * 9 + row
         return 80 - square if self.flipped else square
 
+    # 将棋盤の枠と木目模様の背景を描く関数。
     def paint_wood(self, painter, rect):
-        # 木目は同じ曲線を毎回描きます。着手で再描画しても、背景の模様は動きません。
         painter.setPen(Qt.NoPen)
         painter.setBrush(QColor("#141612"))
         painter.drawRoundedRect(rect.adjusted(-8, -7, 8, 11), 5, 5)
@@ -62,7 +143,7 @@ class ShogiBoard(QWidget):
         painter.drawPath(grain)
         painter.restore()
 
-    # Qtが必要なときに呼び出す再描画処理です。木盤・選択表示・罫線・駒の順に重ねます。
+    # 木盤・選択マスの色・罫線・筋段の数字・盤上の駒を順番に重ねて描く関数。
     def paintEvent(self, event):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -110,12 +191,10 @@ class ShogiBoard(QWidget):
                 draw_piece(p, center, cell, PIECE_NAMES[kind], promoted=kind >= 9, rotated=color != int(self.flipped))
         p.end()
 
-    # ピクセル座標から//cellでマス位置へ変換し、盤内のクリックだけを通知します。
-    # 盤面の状態そのものはここでは変更しません。
+    # マウスで押された画面位置からどのマスかを割り出し、盤内ならクリック通知（square_clicked）を送る関数。
     def mousePressEvent(self, event):
         left, top, cell = self.geometry_values()
         column = int((event.position().x() - left) // cell)
         row = int((event.position().y() - top) // cell)
         if 0 <= row < 9 and 0 <= column < 9:
             self.square_clicked.emit(self.display_square(column, row))
-
