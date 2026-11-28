@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen,
 from PySide6.QtWidgets import QPushButton, QWidget
 from src.game.rules import PIECE_NAMES
 
+# 駒の五角形の輪郭。中心を(0,0)、駒の大きさを1とした座標で作っておき、描くときに拡大して使います。
 PIECE_OUTLINE = QPainterPath(QPointF(0, -.46))
 PIECE_OUTLINE.lineTo(.29, -.30)
 PIECE_OUTLINE.lineTo(.39, .40)
@@ -113,6 +114,8 @@ class ShogiBoard(QWidget):
 
     # 画面上の「左から何列目・上から何行目」を、将棋のマス番号（0〜80）に変換する関数。
     def display_square(self, column, row):
+        # 画面の左端の列は9筋なので (8 - 列) で筋を求め、マス番号 = (筋-1)×9 + (段-1) にします。
+        # 盤を反転して表示しているときは、180度回したマス（80 - 番号）になります。
         square = (8 - column) * 9 + row
         return 80 - square if self.flipped else square
 
@@ -188,6 +191,7 @@ class ShogiBoard(QWidget):
                     continue
                 color = 1 if piece & 16 else 0
                 kind = piece & 15
+                # 種類番号9以上は成駒（赤字で描く）。手前側にいない側の駒は逆さまに描きます。
                 draw_piece(p, center, cell, PIECE_NAMES[kind], promoted=kind >= 9, rotated=color != int(self.flipped))
         p.end()
 

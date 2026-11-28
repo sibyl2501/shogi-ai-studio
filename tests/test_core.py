@@ -55,15 +55,28 @@ class RuleTests(unittest.TestCase):
         self.assertNotIn("P*5b", [cshogi.move_to_usi(m) for m in board.legal_moves])
 
     def test_repetition_and_perpetual_check(self):
+        # 同一局面が2回目・3回目の時点ではまだ対局は続き、4回目で初めて千日手になること。
         board = cshogi.Board()
-        for usi in ["5i5h", "5a5b", "5h5i", "5b5a"] * 3:
+        for cycle in range(1, 4):
+            for usi in ["5i5h", "5a5b", "5h5i", "5b5a"]:
+                board.push_usi(usi)
+            expected = (None, "千日手") if cycle == 3 else None
+            self.assertEqual(outcome(board), expected, f"同一局面{cycle + 1}回目")
+        board = cshogi.Board("4k4/9/4R4/9/9/9/9/9/K8 w - 1")
+        for cycle in range(1, 4):
+            for usi in ["5a4a", "5c4c", "4a5a", "4c5c"]:
+                self.assertTrue(board.is_legal(board.move_from_usi(usi)))
+                board.push_usi(usi)
+            expected = (1, "連続王手の千日手") if cycle == 3 else None
+            self.assertEqual(outcome(board), expected, f"同一局面{cycle + 1}回目")
+
+    def test_plain_shuffle_after_opening_is_normal_repetition(self):
+        # 片方だけが王手を続けた場合のみ反則になること。
+        # ここでは両者の玉が王手なしで往復するだけなので、4回目は通常の千日手（引き分け）です。
+        board = cshogi.Board()
+        for usi in ["7g7f", "3c3d"] + ["5i5h", "5a5b", "5h5i", "5b5a"] * 3:
             board.push_usi(usi)
         self.assertEqual(outcome(board), (None, "千日手"))
-        board = cshogi.Board("4k4/9/4R4/9/9/9/9/9/K8 w - 1")
-        for usi in ["5a4a", "5c4c", "4a5a", "4c5c"] * 3:
-            self.assertTrue(board.is_legal(board.move_from_usi(usi)))
-            board.push_usi(usi)
-        self.assertEqual(outcome(board), (1, "連続王手の千日手"))
 
 
 class DataTests(unittest.TestCase):
@@ -100,6 +113,29 @@ class DataTests(unittest.TestCase):
             self.assertEqual(fingerprint(db), before)
             stats = summary(db)
             self.assertTrue(all(stats["splits"].get(key, {}).get("games", 0) > 0 for key in ("train", "validation", "test")))
+
+    def test_record_with_a_few_repetitions_is_accepted(self):
+        # 実戦では同一局面が2〜3回現れてから手を変えることがよくあるため、取り込めること。
+        with tempfile.TemporaryDirectory() as folder:
+            moves = ["7g7f", "3c3d"] + ["5i5h", "5a5b", "5h5i", "5b5a"] * 2 + ["2g2f", "8c8d"]
+            path = Path(folder) / "repetition.kif"
+            export_kif(path, moves)
+            self.assertEqual([row[2] for row in read_kif(path)[1]], moves)
+
+    def test_perpetual_check_record_roundtrip(self):
+        # 連続王手の千日手で終わった棋譜を「詰み」と書かず、読み直しても指し手が一致すること。
+        with tempfile.TemporaryDirectory() as folder:
+            board = cshogi.Board()
+            moves = []
+            for usi in ["7g7f", "3c3d", "8h2b+", "3a2b"]:
+                board.push_usi(usi)
+                moves.append(usi)
+            path = Path(folder) / "perpetual.kif"
+            export_kif(path, moves, result=(1, "連続王手の千日手"))
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("詰み", text)
+            self.assertIn("反則", text)
+            self.assertEqual([row[2] for row in read_kif(path)[1]], moves)
 
     def test_illegal_record_is_rejected(self):
         with tempfile.TemporaryDirectory() as folder:
